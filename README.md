@@ -251,6 +251,23 @@ Then work through [Setup](#setup) above (brew installs, whisper model, venv,
 `.env`). `.env` is gitignored, so retype the API key by hand — do not pipe it
 between machines where it lands in shell history.
 
+If `python -m venv` dies with a non-zero `ensurepip` status, check
+`python -c "import platform; print(platform.mac_ver())"`. On some macOS
+installs it returns empty strings, which crashes the `truststore` module
+vendored into recent pip (`int('')`), taking down every pip command that
+opens a network session — `ensurepip` and `get-pip.py` included. It is not a
+Python-version problem; 3.13 and 3.14 both hit it. Use uv, which is Rust and
+touches neither `ensurepip` nor truststore:
+
+```bash
+brew install uv
+rm -rf .venv && uv venv --python 3.14 && source .venv/bin/activate
+uv pip install -e . && playwright install chromium
+```
+
+The pipeline itself is unaffected either way: nothing in `ingest` calls
+`platform.mac_ver()`, and the Anthropic SDK uses certifi, not truststore.
+
 Then copy the data over from the old machine (adjust the hostname):
 
 ```bash
