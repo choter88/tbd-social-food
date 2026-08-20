@@ -1,0 +1,110 @@
+"""Stage 1: download one reel (video + audio) and derive what later stages need.
+
+Uses yt-dlp with cookies read straight from your browser (no cookies file on
+disk). ffmpeg then produces two derived inputs: a 16 kHz mono WAV for
+whisper, and (at extraction time) a handful of downscaled frames so Claude
+can read on-screen text — restaurant names are often shown only as a video
+overlay, never spoken or captioned.
+"""
+
+import re
+import subprocess
+from pathlib import Path
+
+from yt_dlp import YoutubeDL
+
+MEDIA_DIR = Path("media")
+
+# Standard reel URL forms: /reel/<code>/, /reels/<code>/, /p/<code>/
+_SHORTCODE_RE = re.compile(r"instagram\.com/(?:reel|reels|p)/([A-Za-z0-9_-]+)")
+
+
+def parse_shortcode(url: str) -> str | None:
+    """Shortcode from the URL without a network call — used for the batch
+    skip-if-already-ingested check. Returns None for nonstandard URLs
+    (e.g. /share/ links); those still work, yt-dlp resolves them at fetch
+    time and we use the id from the metadata instead."""
+    m = _SHORTCODE_RE.search(url)
+    return m.group(1) if m else None
+
+
+def video_path(shortcode: str) -> Path | None:
+    """The downloaded video for a shortcode, if it's on disk. Skips the
+    derived .wav and any .m4a left over from the old audio-only fetches."""
+    for p in MEDIA_DIR.glob(f"{shortcode}.*"):
+        if p.suffix not in (".wav", ".m4a"):
+            return p
+    return None
+
+
+def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
+    """Download one reel. Returns (metadata as fetched, video path, WAV path)."""
+    MEDIA_DIR.mkdir(exist_ok=True)
+    opts = {
+        # Best video+audio, merged into one mp4 if Instagram serves them
+        # separately. We keep the video because extraction reads on-screen
+        # text from sampled frames.
+        "format": "bv*+ba/b",
+        # Cap at 1080p: frames get downscaled to 800px for extraction anyway,
+        # so higher resolutions only cost disk (a 3-min reel dropped ~72MB -> ~25MB).
+        "format_sort": ["res:1080"],
+        "merge_output_format": "mp4",
+        "outtmpl": str(MEDIA_DIR / "%(id)s.%(ext)s"),
+        "cookiesfrombrowser": (browser,),
+        "quiet": True,
+        "noprogress": True,
+        # yt-dlp colorizes its error text; without this the escape codes end
+        # up stored in the posts.error column and make it unreadable.
+        "no_color": True,
+    }
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        src = Path(ydl.prepare_filename(info))
+        meta = ydl.sanitize_info(info)  # JSON-safe copy for raw_metadata
+    if not src.exists():
+        # after a merge the final extension can differ from what
+        # prepare_filename predicted; fall back to a directory scan
+        src = video_path(meta["id"]) or src
+
+    wav = MEDIA_DIR / f"{meta['id']}.wav"
+    proc = subprocess.run(
+        ["ffmpeg", "-y", "-i", str(src),
+         "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        # last part of stderr is where ffmpeg puts the actual error
+        raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode(errors='replace')[-500:]}")
+    return meta, src, wav
+
+
+def frame_times(duration: float) -> list[float]:
+    """Timestamps to sample for on-screen text. Overlays (restaurant name,
+    address) usually sit near the start or the end, but every creator does
+    it differently — so cover both ends densely plus a sparse mid sweep."""
+    if duration <= 1:
+        return [0.0]
+    end = duration - 0.5
+    times = {1.0, min(3.0, end), max(end - 3.0, 1.0), end}
+    t = 8.0
+    while t < duration - 8 and len(times) < 14:
+        times.add(t)
+        t += 15.0
+    return sorted(times)
+
+
+def sample_frames(video: Path, duration: float) -> list[bytes]:
+    """JPEG bytes for each sampled timestamp, downscaled to 800px tall —
+    plenty for reading overlay text at a fraction of the vision-token cost
+    of full-resolution frames. Unreadable frames are skipped, not fatal."""
+    frames = []
+    for t in frame_times(duration):
+        proc = subprocess.run(
+            ["ffmpeg", "-ss", f"{t:.1f}", "-i", str(video), "-frames:v", "1",
+             "-vf", "scale=-2:800", "-q:v", "5",
+             "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
+            capture_output=True, timeout=60,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            frames.append(proc.stdout)
+    return frames

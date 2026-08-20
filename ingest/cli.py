@@ -1,0 +1,494 @@
+"""The `ingest` CLI: url | batch | reextract | status."""
+
+import argparse
+import csv
+import json
+import os
+import random
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from . import collect, db, extract, fetch, transcribe
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def process_url(conn, url: str, browser: str) -> None:
+    """One reel end to end. Any stage failure is recorded on the post row and
+    swallowed — a batch run must never die on one bad URL."""
+    print(f"-> {url}")
+    ts = now_iso()
+    try:
+        meta, video, wav = fetch.fetch(url, browser)
+    except Exception as e:
+        # No metadata yet, so key the row on the URL-parsed shortcode
+        # (or the URL itself for nonstandard links — still unique).
+        db.upsert_post(conn, url=url, shortcode=fetch.parse_shortcode(url) or url,
+                       status="fetch_failed", error=str(e)[:1000], fetched_at=ts)
+        print(f"   fetch failed: {e}")
+        return
+
+    upload_date = meta.get("upload_date")  # yt-dlp format is YYYYMMDD
+    if upload_date and len(upload_date) == 8:
+        upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+    common = dict(
+        url=url,
+        shortcode=meta["id"],
+        # 'channel' is the @username on Instagram; 'uploader' is the display name
+        reviewer_handle=meta.get("channel") or meta.get("uploader") or meta.get("uploader_id"),
+        upload_date=upload_date,
+        duration_seconds=meta.get("duration"),
+        caption=meta.get("description"),
+        fetched_at=ts,
+        raw_metadata=json.dumps(meta),
+    )
+
+    try:
+        transcript, engine = transcribe.transcribe(wav)
+    except Exception as e:
+        db.upsert_post(conn, **common, status="transcribe_failed", error=str(e)[:1000])
+        print(f"   transcribe failed: {e}")
+        return
+
+    low = transcribe.is_low_content(transcript)
+    post_id = db.upsert_post(conn, **common, transcript=transcript,
+                             transcript_engine=engine, low_content=low, status="ok")
+    # The WAV was only ever whisper's input. Now that the transcript is
+    # committed nothing reads it again (reextract re-samples frames from the
+    # .mp4 and reads the transcript from SQLite), and ffmpeg can rebuild it
+    # from the video if it's ever needed. ~3.4 MB per reel otherwise.
+    wav.unlink(missing_ok=True)
+    if low:
+        print("   low_content: transcript under 50 chars (music-only reel?)")
+    # Extraction still runs on low-content reels: the caption and on-screen
+    # text often name the restaurant and location even when nobody speaks.
+    frames = fetch.sample_frames(video, meta.get("duration") or 0)
+    run_extraction(conn, post_id, common["caption"], transcript, frames)
+
+
+def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
+    try:
+        data, raw, model = extract.extract(caption, transcript, frames)
+    except Exception as e:
+        conn.execute("UPDATE posts SET status = 'extract_failed', error = ? WHERE id = ?",
+                     (str(e)[:1000], post_id))
+        conn.commit()
+        print(f"   extract failed: {e}")
+        return
+    db.insert_extraction(conn, post_id, model, data, raw, now_iso())
+    conn.execute("UPDATE posts SET status = 'ok', error = NULL WHERE id = ?", (post_id,))
+    conn.commit()
+    mentions = data.get("mentions") or []
+    summary = ", ".join(f"{m.get('restaurant_name') or '?'} ({m.get('city') or 'no city'})"
+                        for m in mentions)
+    print(f"   ok: {summary or 'no restaurant identified'}")
+
+
+def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
+    lines = Path(path).read_text().splitlines()
+    urls = [u.strip() for u in lines if u.strip() and not u.strip().startswith("#")]
+    fetched = 0
+    for url in urls:
+        sc = fetch.parse_shortcode(url)
+        if not force and sc and db.post_ok(conn, sc):
+            print(f"skip (already ok): {url}")
+            continue
+        if fetched:
+            # Randomized delay between Instagram fetches — only between
+            # actual fetches, skipped URLs don't cost a sleep. Deliberately
+            # not zero: some pacing between bulk fetches from one account
+            # is still lower-risk than back-to-back requests.
+            lo = float(os.environ.get("BATCH_SLEEP_MIN", "3"))
+            hi = float(os.environ.get("BATCH_SLEEP_MAX", "5"))
+            delay = random.uniform(lo, hi)
+            if delay >= 0.5:  # a "sleeping 0s" line per reel is just log noise
+                print(f"   sleeping {delay:.0f}s")
+                time.sleep(delay)
+        fetched += 1
+        process_url(conn, url, browser)
+    print(f"done: {fetched} processed, {len(urls) - fetched} skipped")
+
+
+def cmd_reextract(conn, post_id: int | None) -> None:
+    # Only posts that made it through transcription have anything to extract.
+    q = ("SELECT id, shortcode, caption, transcript, duration_seconds "
+         "FROM posts WHERE status IN ('ok', 'extract_failed')")
+    args = ()
+    if post_id is not None:
+        q += " AND id = ?"
+        args = (post_id,)
+    rows = conn.execute(q, args).fetchall()
+    if not rows:
+        print("nothing to re-extract")
+        return
+    for row in rows:
+        print(f"-> post {row['id']}")
+        video = fetch.video_path(row["shortcode"])
+        if video is None:
+            # audio-only download from before frames existed; still works,
+            # just without on-screen text
+            print("   no video on disk — extracting from caption + transcript only")
+            frames = []
+        else:
+            frames = fetch.sample_frames(video, row["duration_seconds"] or 0)
+        run_extraction(conn, row["id"], row["caption"], row["transcript"], frames)
+
+
+# Everything food-related except cooking at home and off-topic reels. These
+# are what the map is built from; `--types all` exports the rest too.
+DEFAULT_TYPES = ("restaurant_review", "fast_food", "grocery_find")
+
+
+def _handle(raw_metadata: str | None, reviewer_handle: str | None) -> str:
+    # for Instagram, yt-dlp puts the @username in 'channel'; 'uploader' is
+    # the display name and 'uploader_id' is a numeric account id
+    meta = json.loads(raw_metadata or "{}")
+    return f"@{meta['channel']}" if meta.get("channel") else (reviewer_handle or "")
+
+
+def cmd_export(conn) -> None:
+    """Rows for the validation tracker's T1_Extraction tab.
+
+    Tab-separated on purpose: pasting TSV into Google Sheets splits into
+    columns automatically, so the workflow is `ingest export | pbcopy`,
+    click the first empty '#' cell in T1_Extraction, paste.
+
+    Emits only the prediction columns (#, Creator handle, Post URL, Signal
+    used, Predicted place, Predicted city). The verification columns to the
+    right stay untouched — hand-verifying those is the whole point of H5.
+    One row per restaurant mention, so a round-up reel produces several
+    rows sharing the same # (post id) — each still needs its own check.
+    """
+    # tracker vocabulary for its "Signal used" column; 'tag' (an IG location
+    # tag) is theirs but nothing we extract maps to it
+    signal = {"video": "screen", "caption": "caption", "audio": "audio", "none": ""}
+    rows = conn.execute(
+        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata,
+                  m.restaurant_name, m.city, m.name_source
+           FROM posts p
+           JOIN extractions e ON e.post_id = p.id
+           JOIN mentions m ON m.extraction_id = e.id
+           WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
+           ORDER BY p.id, m.id""").fetchall()
+    if not rows:
+        print("nothing to export — ingest some reels first", file=sys.stderr)
+        return
+    out = csv.writer(sys.stdout, delimiter="\t")
+    for r in rows:
+        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        out.writerow([r["id"], handle, r["url"],
+                      signal.get(r["name_source"] or "none", ""),
+                      r["restaurant_name"] or "", r["city"] or ""])
+    print(f"{len(rows)} rows (# is the post id in reels.db — repeats for round-ups)",
+          file=sys.stderr)
+
+
+def cmd_export_json(conn, types: str | None = None) -> None:
+    """Full structured dataset as JSON, one object per restaurant mention.
+    Denormalized (reviewer/url/honesty inlined onto each mention) so it's a
+    single self-contained file — paste or upload it to Claude and ask
+    questions over it directly, no joins required on its end.
+
+    Filters to DEFAULT_TYPES unless --types says otherwise ('all' for no
+    filter). Posts extracted before content_type existed hold NULL and can't
+    match any filter, so they're excluded and counted in a warning — that
+    silence would otherwise read as "no such content" rather than "not
+    classified yet".
+    """
+    where, args = "", ()
+    wanted = DEFAULT_TYPES if types is None else tuple(
+        t.strip() for t in types.split(",") if t.strip())
+    if types != "all" and wanted:
+        where = f" AND e.content_type IN ({','.join('?' * len(wanted))})"
+        args = tuple(wanted)
+    rows = conn.execute(
+        f"""SELECT p.id AS post_id, p.url, p.reviewer_handle, p.raw_metadata,
+                  p.upload_date, e.honesty_score, e.sponsorship_disclosed,
+                  e.content_type, m.id AS mention_id,
+                  m.restaurant_name, m.location_text, m.city, m.dishes,
+                  m.overall_verdict, m.rating_if_stated, m.notable_quote,
+                  m.location_source, m.name_source, m.recommendation,
+                  m.total_price_if_stated, m.mention_type, m.rank, m.confidence
+           FROM posts p
+           JOIN extractions e ON e.post_id = p.id
+           JOIN mentions m ON m.extraction_id = e.id
+           WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
+           {where}
+           ORDER BY p.id, m.id""", args).fetchall()
+
+    def mention_items(mention_id):
+        return [{"item": i["item"], "item_type": i["item_type"],
+                 "stance": i["stance"], "verbatim_quote": i["verbatim_quote"],
+                 "evidence": json.loads(i["evidence"] or "[]"),
+                 "price_if_stated": i["price_if_stated"],
+                 "named": bool(i["named"]), "actionable": bool(i["actionable"]),
+                 "condition": i["condition"]}
+                for i in conn.execute(
+                    "SELECT * FROM items WHERE mention_id = ? ORDER BY id",
+                    (mention_id,))]
+
+    out = [{
+        "post_id": r["post_id"],
+        "reviewer": _handle(r["raw_metadata"], r["reviewer_handle"]),
+        "url": r["url"],
+        "upload_date": r["upload_date"],
+        "content_type": r["content_type"],
+        "restaurant_name": r["restaurant_name"],
+        "location_text": r["location_text"],
+        "city": r["city"],
+        "location_source": r["location_source"],
+        "name_source": r["name_source"],
+        "mention_type": r["mention_type"],
+        "rank": r["rank"],
+        "recommendation": r["recommendation"],
+        "rating_if_stated": r["rating_if_stated"],
+        "overall_verdict": r["overall_verdict"],
+        "notable_quote": r["notable_quote"],
+        "total_price_if_stated": r["total_price_if_stated"],
+        "dishes": json.loads(r["dishes"] or "[]"),
+        "items": mention_items(r["mention_id"]),
+        "honesty_score": r["honesty_score"],
+        "sponsorship_disclosed": bool(r["sponsorship_disclosed"]),
+        "confidence": r["confidence"],
+    } for r in rows]
+    json.dump(out, sys.stdout, indent=2)
+    print(file=sys.stdout)  # trailing newline, harmless in JSON, tidy in a file
+    label = "all types" if not where else ", ".join(wanted)
+    print(f"{len(out)} restaurant mentions ({label})", file=sys.stderr)
+    if where:
+        unclassified = conn.execute(
+            """SELECT COUNT(*) FROM posts p JOIN extractions e ON e.post_id = p.id
+               WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
+                 AND e.content_type IS NULL""").fetchone()[0]
+        if unclassified:
+            print(f"note: {unclassified} posts have no content_type yet "
+                  "(extracted before it existed) and were excluded — run "
+                  "`ingest reextract` to classify them", file=sys.stderr)
+
+
+def cmd_export_verdicts(conn) -> None:
+    """Rows for the validation tracker's T1b_Verdicts tab: one row per
+    dedicated (single-restaurant) mention. T1b_Verdicts checks the pipeline
+    against what a human sees watching the video — dish-level invention,
+    stance accuracy, verbatim quotes — none of which the pipeline can grade
+    on itself. Only the columns it can honestly know get filled: #, Post
+    URL, Creator, Items extracted (its own dish count, for reference while
+    you watch). Everything else needs a human watch.
+    """
+    rows = conn.execute(
+        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata, m.dishes
+           FROM posts p
+           JOIN extractions e ON e.post_id = p.id
+           JOIN mentions m ON m.extraction_id = e.id
+           WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
+             AND m.mention_type = 'dedicated'
+           ORDER BY p.id""").fetchall()
+    if not rows:
+        print("nothing to export — ingest some reels first", file=sys.stderr)
+        return
+    out = csv.writer(sys.stdout, delimiter="\t")
+    for r in rows:
+        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        n_dishes = len(json.loads(r["dishes"] or "[]"))
+        out.writerow([r["id"], r["url"], handle, n_dishes])
+    print(f"{len(rows)} rows for T1b_Verdicts (# is the post id; only # / Post URL / "
+          f"Creator / Items extracted are filled — the rest needs a human watch)",
+          file=sys.stderr)
+
+
+def cmd_export_lists(conn) -> None:
+    """Rows for the validation tracker's T1c_Lists tab: one row per
+    round-up post. T1c_Lists checks whether the pipeline got every place in
+    a round-up, in the right order — ground truth needs a human watch, same
+    as T1b_Verdicts. Only #, Post URL, Creator, and Places extracted (its
+    own count of roundup mentions for that post) get filled.
+    """
+    rows = conn.execute(
+        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata,
+                  COUNT(m.id) AS n_places
+           FROM posts p
+           JOIN extractions e ON e.post_id = p.id
+           JOIN mentions m ON m.extraction_id = e.id
+           WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
+             AND m.mention_type = 'roundup'
+           GROUP BY p.id
+           ORDER BY p.id""").fetchall()
+    if not rows:
+        print("nothing to export — no round-up reels ingested yet", file=sys.stderr)
+        return
+    out = csv.writer(sys.stdout, delimiter="\t")
+    for r in rows:
+        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        out.writerow([r["id"], r["url"], handle, r["n_places"]])
+    print(f"{len(rows)} rows for T1c_Lists (# is the post id; only # / Post URL / "
+          f"Creator / Places extracted are filled — the rest needs a human watch)",
+          file=sys.stderr)
+
+
+def cmd_collect(handles: list[str], from_file: str | None, limit: int | None,
+                browser: str | None) -> None:
+    """Print reel URLs for each creator, with a # comment naming each one.
+
+    `batch` skips #-comment lines, so the annotated output can be appended
+    straight to urls.txt and stays readable months later.
+    """
+    if from_file:
+        lines = Path(from_file).read_text().splitlines()
+        handles += [h.strip().lstrip("@") for h in lines
+                    if h.strip() and not h.strip().startswith("#")]
+    handles = [h.lstrip("@") for h in handles]
+    if not handles:
+        print("no creators given — pass handles or --from a file", file=sys.stderr)
+        return
+    results, errors = collect.collect(handles, limit, browser)
+    for handle, urls in results.items():
+        print(f"# @{handle} — {len(urls)} reels collected {now_iso()[:10]}")
+        for url in urls:
+            print(url)
+    total = sum(len(u) for u in results.values())
+    print(f"\n{total} urls from {len(results)} creators", file=sys.stderr)
+    for handle, err in errors.items():
+        print(f"  failed: @{handle} — {err}", file=sys.stderr)
+
+
+def cmd_prune(conn, dry_run: bool) -> None:
+    """Delete WAVs whose transcript is already stored.
+
+    A WAV is only whisper's input; once the transcript is in the database
+    nothing reads it again, and ffmpeg can rebuild it from the .mp4. Videos
+    are never touched — `reextract` re-samples frames from them every time
+    the extraction prompt changes, so deleting those would mean re-fetching.
+    A WAV whose post has no transcript (mid-run, or transcription failed) is
+    kept: that's the one case where the audio might still be wanted.
+    """
+    freed = kept = removed = 0
+    for wav in sorted(fetch.MEDIA_DIR.glob("*.wav")):
+        row = conn.execute("SELECT transcript FROM posts WHERE shortcode = ?",
+                           (wav.stem,)).fetchone()
+        if row and row["transcript"]:
+            freed += wav.stat().st_size
+            removed += 1
+            if not dry_run:
+                wav.unlink()
+        else:
+            kept += 1
+    verb = "would free" if dry_run else "freed"
+    print(f"{verb} {freed / 1e6:.0f} MB from {removed} transcribed reels")
+    if kept:
+        print(f"kept {kept} WAVs whose transcript isn't in the database "
+              "(transcription failed or hasn't run)")
+    if dry_run and removed:
+        print("this was a dry run — rerun without --dry-run to delete")
+
+
+def cmd_status(conn) -> None:
+    total = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
+    print(f"posts: {total}")
+    for row in conn.execute(
+            "SELECT status, COUNT(*) AS c FROM posts GROUP BY status ORDER BY c DESC"):
+        print(f"  {row['status']}: {row['c']}")
+    low = conn.execute("SELECT COUNT(*) FROM posts WHERE low_content = 1").fetchone()[0]
+    print(f"low_content: {low}")
+    covered = conn.execute("SELECT COUNT(DISTINCT post_id) FROM extractions").fetchone()[0]
+    ok = conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'ok'").fetchone()[0]
+    print(f"extraction coverage: {covered} of {ok} ok posts have at least one extraction")
+
+
+def main() -> None:
+    load_dotenv()  # pulls ANTHROPIC_API_KEY from .env
+    default_browser = os.environ.get("COOKIES_BROWSER", "chrome")
+
+    parser = argparse.ArgumentParser(prog="ingest",
+                                     description="Instagram Reel -> SQLite pipeline")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("url", help="process one reel end to end")
+    p.add_argument("url")
+    p.add_argument("--browser", default=default_browser,
+                   help="browser to read Instagram cookies from (default: %(default)s)")
+
+    p = sub.add_parser("batch", help="process a file of URLs, one per line")
+    p.add_argument("file")
+    p.add_argument("--force", action="store_true",
+                   help="redo URLs already ingested with status ok")
+    p.add_argument("--browser", default=default_browser)
+
+    p = sub.add_parser("reextract", help="re-run extraction over stored transcripts")
+    p.add_argument("--post-id", type=int, help="re-extract a single post by id")
+
+    sub.add_parser("status", help="counts by status, low_content, extraction coverage")
+
+    p = sub.add_parser("prune",
+                       help="delete transcribed reels' .wav files (whisper "
+                            "intermediates, ~3.4 MB each); videos are kept")
+    p.add_argument("--dry-run", action="store_true",
+                   help="report what would be freed without deleting anything")
+
+    sub.add_parser("export",
+                   help="TSV for the validation tracker's T1_Extraction tab "
+                        "(use: ingest export | pbcopy, then paste into the sheet)")
+
+    sub.add_parser("export-verdicts",
+                   help="TSV for the validation tracker's T1b_Verdicts tab "
+                        "(use: ingest export-verdicts | pbcopy, then paste into the sheet)")
+
+    sub.add_parser("export-lists",
+                   help="TSV for the validation tracker's T1c_Lists tab "
+                        "(use: ingest export-lists | pbcopy, then paste into the sheet)")
+
+    p = sub.add_parser("export-json",
+                       help="full dataset as JSON, one object per restaurant "
+                            "mention (use: ingest export-json > demo.json)")
+    p.add_argument("--types",
+                   help="comma-separated content_type filter (default: "
+                        + ",".join(DEFAULT_TYPES) + "). Pass 'all' to include "
+                        "home_cooking and other too. Posts extracted before "
+                        "content_type existed are NULL and match no filter — "
+                        "run reextract to classify them")
+
+    p = sub.add_parser("collect",
+                       help="scroll creators' reels tabs in a real browser and "
+                            "print every reel URL (use: ingest collect handle "
+                            "[handle ...] >> urls.txt)")
+    p.add_argument("handles", nargs="*", default=[],
+                   help="Instagram usernames, without the @")
+    p.add_argument("--from", dest="from_file",
+                   help="file of usernames, one per line (# comments allowed)")
+    p.add_argument("--limit", type=int,
+                   help="newest N reels per creator instead of the full profile")
+    p.add_argument("--browser", default=default_browser,
+                   help="borrow the Instagram login from this browser's cookies "
+                        "(default: %(default)s); --browser '' to skip and use "
+                        "the collect window's own session")
+
+    args = parser.parse_args()
+    conn = db.connect()
+    try:
+        if args.cmd == "url":
+            process_url(conn, args.url, args.browser)
+        elif args.cmd == "batch":
+            cmd_batch(conn, args.file, args.browser, args.force)
+        elif args.cmd == "reextract":
+            cmd_reextract(conn, args.post_id)
+        elif args.cmd == "status":
+            cmd_status(conn)
+        elif args.cmd == "prune":
+            cmd_prune(conn, args.dry_run)
+        elif args.cmd == "export":
+            cmd_export(conn)
+        elif args.cmd == "export-verdicts":
+            cmd_export_verdicts(conn)
+        elif args.cmd == "export-lists":
+            cmd_export_lists(conn)
+        elif args.cmd == "export-json":
+            cmd_export_json(conn, args.types)
+        elif args.cmd == "collect":
+            cmd_collect(args.handles, args.from_file, args.limit, args.browser)
+    finally:
+        conn.close()

@@ -1,0 +1,50 @@
+post_id	restaurant	item	item_type	stance	verbatim_quote
+8	Wendy's	Chili	dish	must_order	Probably the best chili I ever had from a fast food spot.
+8	Wendy's	Baked Potato	dish	recommended	
+8	Wendy's	Chili with Baked Potato combo	dish	must_order	I love this chili.
+10	Baron's Market	The Big Barron Cookie	dish	recommended	Look at these cookies, y'all. And they got a name, too. The Big Barron
+10	Baron's Market	Olive oil samples	dish	recommended	They got an olive oil sampling bar. And I ain't just talking basic olive oil, y'all. These different flavors. Blood orange.
+10	Baron's Market	Honeydew juice	drink	recommended	Brother, the juice bar with free samples. Oh, that's good. That's honeydew.
+10	Baron's Market	Rotisserie chickens	dish	recommended	Rotisserie chickens. Oh, yeah. Them things rotisserie.
+10	Baron's Market	Organic Split Pea & Kale soup	dish	mentioned	
+10	Baron's Market	Chile con queso sauce	dish	mentioned	I'm about to get me a chile con queso
+10	Baron's Market	Maille whole grain mustard	dish	mentioned	I've been loving mustard lately. I'm about to get one of these.
+10	Baron's Market	(venue)	venue	recommended	This is what grocery stores should be.
+28	McDonald's	Filet-O-Fish	dish	must_order	Possibly McDonald's greatest creation, y'all. It's so soft. The fish is crispy. Just the right amount of flavor in tartar sauce.
+28	McDonald's	Big Mac	dish	mentioned	
+30	Scarr's Pizza	Cheese pizza	dish	recommended	Great burn on the crust. Cheese is delicious, not too sharp. What's really making this a great slice is the tomatoes, y'all. They kind of feel like very tiny crushed tomatoes and they add such a nice burst of flavor.
+30	Scarr's Pizza	Sprite and pizza	drink	recommended	Ooh, Sprite and pizza go so well together.
+30	Scarr's Pizza	(venue)	venue	mentioned	
+37	Coochie Fritos	pastelito	dish	mentioned	
+37	Coochie Fritos	mofongo	dish	mentioned	
+37	Coochie Fritos	chicharron	dish	mentioned	
+37	Coochie Fritos	half chicken with rice and beans	dish	mixed	Kind of dry.
+37	Coochie Fritos	parcha	drink	mentioned	
+37	Coochie Fritos	(venue)	venue	mixed	All of that food is, like, okay at best, but I see the potential.
+59		(venue)	venue	mentioned	
+64	Gaburi Chicken	Chicken Nala	dish	must_order	My favorite one is Chicken Nala.
+64	Gaburi Chicken	Fried chicken	dish	recommended	This garlic sauce is insane.
+64	Gaburi Chicken	Garlic sauce	dish	must_order	This garlic sauce is insane.
+64	Gaburi Chicken	Mayo with caviar	dish	mentioned	
+64	Gaburi Chicken	Drink	drink	mentioned	It is not sweet at all.
+64	Gaburi Chicken	(venue)	venue	recommended	It's so good.
+72	R&J Southern Cooking	fried chicken wings	dish	must_order	these wings look absolutely incredible
+72	R&J Southern Cooking	collard greens	dish	recommended	they're perfect
+72	R&J Southern Cooking	mac and cheese	dish	mentioned	
+72	R&J Southern Cooking	brisket	dish	recommended	That's gorgeous
+72	R&J Southern Cooking	red snapper	dish	mentioned	
+72	R&J Southern Cooking	catfish	dish	mentioned	
+72	R&J Southern Cooking	oxtail	dish	mentioned	
+72	R&J Southern Cooking	alligator	dish	mentioned	
+72	R&J Southern Cooking	the restaurant	venue	mentioned	It's my first time here
+110	Friendly Donuts	original glaze donut	dish	mentioned	It's a pretty good bite. It's moist, soft.
+110	Friendly Donuts	apple fritter	dish	recommended	I'd probably come back and try the apple fritter, though, because they just nailed the cook on this, and I feel like their apple fritter would be a banger
+141	Taqueria Nopal	Chorizo Breakfast Burrito	dish	must_order	This has become my favorite breakfast burrito in the Valley and the first place I want to take people visiting from out of town to experience a proper LA Breakfast Burrito.
+141	Taqueria Nopal	Asada Breakfast Burrito	dish	recommended	It's really good.
+141	Taqueria Nopal	Chai	drink	recommended	As an Indian, it's actually very good.
+153	La Creme Bakery	Black Forest cake jar	dish	recommended	It's so decadent and rich and moist. It's beautiful.
+153	La Creme Bakery	raspberry cookies	dish	must_order	I'm glad I only have one of these because I would eat 100 of them, maybe 150 in one sitting, just me and cookies.
+153	La Creme Bakery	cheesecakes	dish	must_order	their specialty apparently is cheesecakes
+153	La Creme Bakery	cakes, cookies, and pastries	dish	mentioned	
+153	La Creme Bakery	coffee and tea	drink	mentioned	They also have coffee and tea
+153	La Creme Bakery	(venue)	venue	recommended	This is a really great family owned business in the valley.

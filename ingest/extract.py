@@ -1,0 +1,319 @@
+"""Stage 3: frames + caption + transcript -> structured fields via Claude.
+
+Uses structured outputs (output_config.format with a JSON schema): the API
+guarantees the response is valid JSON matching the schema, so there's no
+markdown-fence stripping or retry-on-parse code anywhere in this pipeline.
+
+Video frames are included because restaurant names are often shown only as
+on-screen text — never spoken, not in the caption — and whisper garbles
+proper names it does hear ("Loli Farms" -> "lowly farms").
+
+A reel can name more than one restaurant (round-up/"best of" lists), so the
+model returns a list of mentions rather than a single restaurant.
+"""
+
+import base64
+import json
+import os
+
+import anthropic
+
+DEFAULT_MODEL = "claude-haiku-4-5"
+
+_nullable_str = {"type": ["string", "null"]}
+
+# Marker vocabulary for evidence spans. The intensity markers (superlative,
+# imperative, travel_or_wait, return_intent, reaction, benchmark) justify the
+# top of the stance scale; the dampeners (hedge, conditional, faint_praise)
+# justify keeping an item at mentioned/mixed; negative justifies avoid.
+EVIDENCE_MARKERS = ["superlative", "imperative", "travel_or_wait",
+                    "return_intent", "reaction", "benchmark",
+                    "hedge", "conditional", "faint_praise", "negative"]
+
+ITEM_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "item": _nullable_str,
+        "item_type": {"type": "string", "enum": ["dish", "drink", "venue"]},
+        "stance": {"type": "string",
+                   "enum": ["must_order", "recommended", "mentioned",
+                            "mixed", "avoid"]},
+        "verbatim_quote": _nullable_str,
+        "evidence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "span": {"type": "string"},
+                    "marker": {"type": "string", "enum": EVIDENCE_MARKERS},
+                },
+                "required": ["span", "marker"],
+                "additionalProperties": False,
+            },
+        },
+        "price_if_stated": _nullable_str,
+        "named": {"type": "boolean"},
+        "actionable": {"type": "boolean"},
+        "condition": _nullable_str,
+    },
+    "required": ["item", "item_type", "stance", "verbatim_quote", "evidence",
+                 "price_if_stated", "named", "actionable", "condition"],
+    "additionalProperties": False,
+}
+
+MENTION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "restaurant_name": _nullable_str,
+        "location_text": _nullable_str,
+        "city": _nullable_str,
+        "items": {"type": "array", "items": ITEM_SCHEMA},
+        "overall_verdict": _nullable_str,
+        "rating_if_stated": _nullable_str,
+        "notable_quote": _nullable_str,
+        "location_source": {"type": "string",
+                            "enum": ["caption", "audio", "video", "none"]},
+        "name_source": {"type": "string",
+                        "enum": ["caption", "audio", "video", "none"]},
+        "recommendation": {"type": "string",
+                           "enum": ["recommend", "not_recommend", "mixed", "unclear"]},
+        "total_price_if_stated": _nullable_str,
+        "mention_type": {"type": "string", "enum": ["dedicated", "roundup"]},
+        "rank": {"type": ["integer", "null"]},
+        "confidence": {"type": "number"},
+    },
+    "required": [
+        "restaurant_name", "location_text", "city", "items", "overall_verdict",
+        "rating_if_stated", "notable_quote", "location_source", "name_source",
+        "recommendation", "total_price_if_stated", "mention_type", "rank",
+        "confidence",
+    ],
+    "additionalProperties": False,
+}
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "mentions": {"type": "array", "items": MENTION_SCHEMA},
+        "honesty_score": {"type": "number"},
+        "sponsorship_disclosed": {"type": "boolean"},
+        "content_type": {"type": "string",
+                         "enum": ["restaurant_review", "fast_food",
+                                  "home_cooking", "grocery_find", "other"]},
+    },
+    "required": ["mentions", "honesty_score", "sponsorship_disclosed",
+                 "content_type"],
+    "additionalProperties": False,
+}
+
+# The location rules get the most prompt space because location feeds the
+# downstream map, and reviewers often only put it in the caption or on screen.
+SYSTEM = """You extract structured data about restaurant reviews from Instagram Reels.
+You get video frames sampled from across the reel, the caption, and the audio
+transcript. On-screen text in the frames often holds the restaurant name and
+location — read the frames carefully. Fill in every field.
+
+First identify every restaurant or vendor the reel actually names. Most
+reels are about exactly one place ("dedicated") — return a single-item
+mentions list. Some are round-ups or "best of" lists naming several places
+in one reel ("roundup") — return one mentions entry per restaurant named. A
+reel that names no restaurant (music only, off-topic) returns an empty
+mentions list.
+
+Per-mention rules:
+- restaurant_name: the proper name of the specific restaurant or vendor
+  (e.g. "Loli Farms"), or null. A cuisine or dish description ("Peruvian
+  Rotisserie Chicken") is NOT a name — if no proper name appears anywhere,
+  use null. The audio transcription garbles proper names, so when on-screen
+  text and the transcript disagree, trust the on-screen spelling.
+- location_text: the most specific location stated or shown (address,
+  neighborhood, cross street, mall, city), copied close to verbatim, or null.
+- city: the city, ONLY if it is stated in the caption or transcript or shown
+  on screen, or is unambiguous from a stated address/neighborhood. NEVER
+  guess a city from the cuisine, language, reviewer, or vibe. No stated
+  location means null.
+- location_source: where the location information came from — "caption",
+  "audio" (the transcript), or "video" (on-screen text, storefront signage).
+  If it appears in several, pick the most specific one. "none" if no source
+  states a location; then location_text and city must be null.
+- name_source: where the restaurant_name came from, same values as
+  location_source (they can differ — a name shown on screen with the city
+  only in the caption is name_source "video", location_source "caption").
+  "none" if restaurant_name is null.
+- items: one record per specific dish or drink the creator actually ate,
+  drank, or showed at this restaurant, plus at most one venue-overall
+  record (item null, item_type "venue") when they express a take on the
+  place as a whole. A cuisine type or category ("Italian cuisine",
+  "brunch") is NOT an item — an empty items list is correct whenever no
+  specific food is shown or named, which is common in round-ups.
+  Per item:
+  - stance, exactly one of (descending intensity):
+    - must_order: they insist. Cues: superlatives ("best X in LA"),
+      imperatives ("you HAVE to get"), stated willingness to travel, wait
+      in line, or come back for it, comparison to a famous benchmark, a
+      blown-away reaction.
+    - recommended: clear, unhedged praise — but not insistence.
+    - mentioned: shown or eaten with no real evaluation either way. THIS
+      IS THE DEFAULT and should be the most common stance: creators show
+      food and say nothing evaluative about most of it. Bare or faint
+      positives ("good", "solid", "pretty good", "fine") stay here — the
+      transcript flattens tone of voice, and "the fries were fine" is
+      usually a shrug, not praise. Never upgrade an item because the
+      reel's overall vibe is positive.
+    - mixed: real praise and real criticism together, or hedged /
+      conditional praise ("great for the price", "good but not worth the
+      line").
+    - avoid: they say to skip it, wouldn't order it again, or clearly
+      disliked it.
+  - evidence: for every stance EXCEPT mentioned, at least one span copied
+    CHARACTER-FOR-CHARACTER from the caption or transcript that justifies
+    the stance, each tagged with its marker: superlative, imperative,
+    travel_or_wait, return_intent, reaction, benchmark, hedge,
+    conditional, faint_praise, negative. mentioned takes an empty list.
+  - verbatim_quote: their exact words about this item, copied character-
+    for-character from the caption or transcript — same spelling, casing,
+    punctuation. Never fix grammar, never paraphrase, never stitch
+    separate sentences together. If they said nothing quotable about it,
+    use null. If you cannot reproduce their words exactly for an item
+    whose stance is not mentioned, leave the item out entirely.
+  - price_if_stated: the price of this item if stated or shown, else null.
+  - named: true if they said or showed the item's actual name (vs "this",
+    "the sandwich").
+  - actionable: true if a reader could walk in and order this without
+    watching the video.
+  - condition: any qualifier attached to the praise ("for the price", "if
+    you like spice"), else null.
+- overall_verdict: the reviewer's take on THIS restaurant, in their own
+  words. Read closely for a specific line about this exact restaurant, even
+  a short one — a personal reaction ("I am obsessed with this place"), a
+  description ("Persian restaurant", "sandwiches, pastries, and pizzas"),
+  or context ("first time at this iconic Valley brunch spot") — and use it
+  close to verbatim rather than paraphrasing away the specifics. Only fall
+  back to describing the list framing itself (e.g. "included in creator's
+  Top 10 SFV restaurants list") when the reel truly says nothing about that
+  restaurant beyond its name — don't reach for that filler just because a
+  reel covers many restaurants quickly.
+- rating_if_stated: any explicit rating like "9/10" or "solid 8", or null.
+- notable_quote: the single most memorable line about this restaurant, or null.
+- rank: the numeric position if the reel presents an explicit ranking or
+  countdown for this restaurant — spoken ("number three", "coming in at
+  number one") or shown on screen ("#3"). Null if the reel doesn't rank its
+  restaurants (an unordered list, a map, a dedicated review).
+- recommendation: "recommend" if they'd go back or tell others to go (this
+  includes plain inclusion in a curated best-of list, per the overall_verdict
+  rule above), "not_recommend" if they explicitly wouldn't, "mixed" if
+  there's real praise and real criticism (great food, bad service; loved one
+  dish, hated another), "unclear" only if there's truly nothing to go on.
+- total_price_if_stated: the total or per-person cost at this restaurant,
+  only if the reviewer states one figure for the whole meal (e.g. "$45 for
+  both of us"), or null. Never compute this yourself from the per-dish prices.
+- mention_type: "dedicated" if the whole reel is about this one restaurant,
+  "roundup" if it's one of several restaurants named in the reel.
+- confidence: 0 to 1 — how confident you are that this restaurant and its
+  fields above are extracted correctly.
+
+Whole-reel rules:
+- content_type: what kind of reel this is, by its dominant subject:
+  - restaurant_review: eating at or reviewing an independent local food
+    business — restaurant, cafe, bakery, food truck, stand, bar. Round-ups
+    of such places count. This is the only category the downstream map
+    wants, so classify strictly.
+  - fast_food: the subject is a national/regional chain's menu item
+    (McDonald's, Wendy's, Raising Cane's...) — a take on the chain's food,
+    not a discovery of a particular place worth mapping.
+  - home_cooking: recipes, cooking or meal prep at the creator's home.
+  - grocery_find: store-bought/packaged products — supermarket hauls,
+    Costco/Trader Joe's/Erewhon finds, taste tests of retail items.
+  - other: anything else (travel vlogging, kitchen gear, music-only...).
+  Still extract mentions and items normally whatever the type — the
+  classification distinguishes, it doesn't suppress.
+- sponsorship_disclosed: true only if the caption, transcript, or on-screen
+  text explicitly discloses a paid partnership or ad — hashtags like #ad,
+  #sponsored, #partner, or phrases like "gifted", "in partnership with",
+  "thanks to [restaurant] for sponsoring/having us". Do not infer this from
+  tone alone — only an explicit disclosure counts.
+- honesty_score: 0 to 1 — how likely this reflects a genuine, unpaid,
+  unbiased opinion rather than paid or otherwise incentivized promotion.
+  Positivity alone is not a signal (real reviews are often positive); pull
+  the score down for uniformly superlative language with zero critique
+  across every single dish, formulaic promotional phrasing, "thanks to
+  [restaurant] for having us/inviting us" language, or an explicit
+  sponsorship disclosure. A specific, mixed, or lukewarm review scores high
+  even if mostly positive."""
+
+
+def model_id() -> str:
+    return os.environ.get("EXTRACT_MODEL", DEFAULT_MODEL)
+
+
+def extract(caption: str | None, transcript: str | None,
+            frames: list[bytes] = ()) -> tuple[dict, str, str]:
+    """Returns (parsed fields, raw model response text, model id).
+
+    frames are JPEG bytes from fetch.sample_frames(); an empty list is fine
+    (extraction then works from caption + transcript alone).
+    """
+    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
+    content = [
+        {"type": "image",
+         "source": {"type": "base64", "media_type": "image/jpeg",
+                    "data": base64.standard_b64encode(f).decode()}}
+        for f in frames
+    ]
+    content.append({"type": "text", "text": (
+        f"CAPTION:\n{caption or '(no caption)'}\n\n"
+        f"TRANSCRIPT:\n{transcript or '(no transcript)'}"
+    )})
+    resp = client.messages.create(
+        model=model_id(),
+        # Round-ups can name ~10 restaurants each with their own items and
+        # verbatim evidence spans, so this needs generous headroom.
+        max_tokens=8000,
+        system=SYSTEM,
+        messages=[{"role": "user", "content": content}],
+        output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+    )
+    if resp.stop_reason == "max_tokens":
+        raise RuntimeError("model response truncated at max_tokens")
+    raw = next(b.text for b in resp.content if b.type == "text")
+    return normalize(json.loads(raw), caption, transcript), raw, model_id()
+
+
+def normalize(data: dict, caption: str | None = None,
+              transcript: str | None = None) -> dict:
+    """Belt and braces on top of the prompt, enforced in code so a model slip
+    can't reach the DB: never guess a city; quotes and evidence spans must
+    appear character-for-character in the caption or transcript (a quote that
+    doesn't drops its whole row — we display the creator's words, never a
+    paraphrase); any stance stronger than a bare mention must keep at least
+    one surviving evidence span or it demotes to 'mentioned'."""
+    sources = [s for s in (caption, transcript) if s]
+
+    def verbatim(s):
+        return isinstance(s, str) and any(s in src for src in sources)
+
+    for m in data.get("mentions") or []:
+        if m.get("location_source") == "none":
+            m["location_text"] = None
+            m["city"] = None
+        if m.get("restaurant_name") is None:
+            m["name_source"] = "none"
+        # the JSON schema can't express numeric ranges, so clamp confidence here
+        c = m.get("confidence")
+        if isinstance(c, (int, float)):
+            m["confidence"] = min(1.0, max(0.0, float(c)))
+        kept = []
+        for it in m.get("items") or []:
+            q = it.get("verbatim_quote")
+            if q is not None and not verbatim(q):
+                continue  # paraphrased quote: drop the row, per spec
+            it["evidence"] = [e for e in (it.get("evidence") or [])
+                              if verbatim(e.get("span"))]
+            if it.get("stance") != "mentioned" and not it["evidence"]:
+                it["stance"] = "mentioned"  # claim without evidence: demote
+            kept.append(it)
+        m["items"] = kept
+    h = data.get("honesty_score")
+    if isinstance(h, (int, float)):
+        data["honesty_score"] = min(1.0, max(0.0, float(h)))
+    return data

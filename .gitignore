@@ -1,0 +1,24 @@
+# secrets and session data — never commit these
+.env
+cookies*
+*.cookies
+.pw-profile/
+
+# local data (re-derivable or personal)
+media/
+models/
+*.db
+
+# python
+__pycache__/
+*.egg-info/
+.venv/
+
+# generated outputs (re-derivable from the db)
+demo*.json
+batch.log
+collect-debug*.png
+urls-test-*.txt
+
+# macOS
+.DS_Store

@@ -1,0 +1,17 @@
+# Creators to harvest reel URLs from, one handle per line.
+#   ingest collect --from creators.txt --limit 100 >> urls.txt
+# Comment out a line to skip that creator without losing the record of it.
+blakesmunchies
+jacksdiningroom
+1hourlunchbreak
+foundinsocal
+pov_husband
+hungry4munchies
+forkingaround.tv
+natashahasthemunchies
+hangrykorean_la
+grubwithgreg
+laoc.eats
+eatitkatie
+seoulmanincali
+phatvicktv

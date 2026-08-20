@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "reel-ingest"
+version = "0.1.0"
+description = "Instagram Reel -> transcript -> structured restaurant data in SQLite"
+requires-python = ">=3.12"
+dependencies = [
+    "yt-dlp",
+    "anthropic",
+    "python-dotenv",
+    "playwright",  # ingest collect: scroll-and-collect a creator's reel URLs
+]
+
+[project.scripts]
+ingest = "ingest.cli:main"
+
+[tool.setuptools]
+packages = ["ingest"]
+
+[tool.setuptools.package-data]
+# schema.sql lives inside the package so the installed CLI can always find it
+ingest = ["schema.sql"]

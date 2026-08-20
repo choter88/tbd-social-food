@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..700&display=swap" rel="stylesheet">
+<style>body{margin:0;background:#f4eee1}a{color:#c2410c;text-decoration:none}a:hover{color:#9a3412;text-decoration:underline}</style>
+</helmet>
+<div style="min-width:1340px;padding:44px 52px 60px;font-family:-apple-system,'SF Pro Text','Segoe UI',system-ui,sans-serif;color:#211d18">
+  <div style="display:flex;align-items:baseline;gap:18px;margin-bottom:6px">
+    <div style="font-family:Newsreader,Georgia,serif;font-weight:600;font-size:34px;color:#c2410c">NomNom</div>
+    <div style="font-family:Newsreader,Georgia,serif;font-size:22px;color:#211d18">Screen map</div>
+    <div style="margin-left:auto;font-size:12px;color:#6b6357">Deliverable 1 of 4 &nbsp;·&nbsp; <a href="Riffs.dc.html">2 Riffs</a> &nbsp;·&nbsp; <a href="NomNom Prototype.dc.html">3 Prototype</a> &nbsp;·&nbsp; <a href="Tokens.dc.html">4 Tokens</a></div>
+  </div>
+  <div style="font-size:13px;color:#6b6357;max-width:760px;line-height:1.5">Both sides live in one app. Boxes are screens, dark pills are entry points, dashed boxes are outbound exits (always labeled, open externally), amber pills are gates that appear only in context. The mono line on each box states its web/tablet behavior.</div>
+
+  <div style="display:grid;grid-template-columns:1.25fr 1fr;gap:56px;margin-top:30px;align-items:start">
+
+    <!-- CONSUMER LANE -->
+    <div style="background:#faf6ec;border:1px solid #e8e0d0;border-radius:18px;padding:24px 26px">
+      <div style="font-size:11px;font-weight:700;letter-spacing:.14em;color:#9a3412">CONSUMER</div>
+      <div style="font-size:12.5px;color:#6b6357;margin:3px 0 18px">"Real people I recognize, their exact words, and I know what to order."</div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:24px">
+        <!-- first-open spine -->
+        <div>
+          <div style="display:flex;justify-content:center"><div style="background:#211d18;color:#f7f2e9;border-radius:999px;padding:6px 14px;font-size:10.5px;font-weight:600;letter-spacing:.06em">FIRST OPEN</div></div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:2px 0"><div style="width:2px;height:13px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+            <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Onboarding</div>
+            <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Pick a city, follow 3+ local creators from big cards. No account to browse. One screen.</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: /start, same card grid</div>
+          </div>
+        </div>
+        <!-- share-sheet spine -->
+        <div>
+          <div style="display:flex;justify-content:center"><div style="background:#211d18;color:#f7f2e9;border-radius:999px;padding:6px 14px;font-size:10.5px;font-weight:600;letter-spacing:.06em">SHARE SHEET · IG / TIKTOK</div></div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:2px 0"><div style="width:2px;height:13px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="background:#fff;border:1.5px solid #c2410c;border-radius:12px;padding:12px 14px;box-shadow:0 2px 6px rgba(194,65,12,.12)">
+            <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Save moment</div>
+            <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">The wedge. Receipt of what was extracted: place, dish verdicts, pin. Lands in Saves.</div>
+            <div style="display:inline-block;background:#fbf0da;color:#9a6700;border-radius:999px;padding:3px 9px;font-size:10px;font-weight:600;margin-top:7px">auth gate: first save</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:6px">web: paste-a-link box instead</div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;align-items:center;padding:4px 0"><div style="width:2px;height:15px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+
+      <!-- HOME -->
+      <div style="background:#fff;border:1.5px solid #211d18;border-radius:14px;padding:14px 16px;box-shadow:0 2px 8px rgba(60,40,20,.08)">
+        <div style="display:flex;align-items:baseline;gap:10px"><div style="font-family:Newsreader,serif;font-size:19px;font-weight:600">Home · map + bottom sheet</div><div style="background:#fbf0da;color:#9a6700;border-radius:999px;padding:3px 9px;font-size:10px;font-weight:600">location asked on first "near me" tap</div></div>
+        <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:3px">Trusted places, spatially. Viewport drives the list. Following/Everyone toggle + filter chips in one row at the sheet's top edge. Chips row opens Manage creators sheet (follow/ignore at roster scale).</div>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: full-bleed map, sheet becomes left side panel</div>
+      </div>
+
+      <!-- fan out -->
+      <div style="height:16px;position:relative;margin:0 60px"><div style="position:absolute;left:0;right:0;top:8px;height:2px;background:#cbbfa6"></div><div style="position:absolute;left:50%;top:0;width:2px;height:8px;background:#cbbfa6"></div></div>
+      <div style="display:grid;grid-template-columns:1.15fr 1fr 1fr;gap:16px">
+        <div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:0 0 2px"><div style="width:2px;height:10px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+            <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Place detail</div>
+            <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Expands from the card. Directions + Save up top, quote hero, dish groups in stance order, same-video strip, agreement banner. Locked Mixed/Skip shown blurred.</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: widened right pane</div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:8px">
+            <div style="flex:1;border:1.5px dashed #d0b9a4;border-radius:10px;padding:8px 10px;background:rgba(255,255,255,.5)"><div style="font-size:11.5px;font-weight:600;color:#c2410c">Watch on TikTok</div><div style="font-size:10px;color:#6b6357">outbound, labeled</div></div>
+            <div style="flex:1;border:1.5px dashed #d0b9a4;border-radius:10px;padding:8px 10px;background:rgba(255,255,255,.5)"><div style="font-size:11.5px;font-weight:600;color:#c2410c">Directions</div><div style="font-size:10px;color:#6b6357">Maps handoff</div></div>
+          </div>
+        </div>
+        <div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:0 0 2px"><div style="width:2px;height:10px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+            <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Search</div>
+            <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">One field, four query types: dish, place, city, @handle. Craving chips with live counts. Results reuse the home card.</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: header omnibox</div>
+          </div>
+        </div>
+        <div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:0 0 2px"><div style="width:2px;height:10px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+            <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Saves</div>
+            <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">The user's own map. List + map states, every save shows provenance. Empty state teaches the share gesture. "Trips" grouping slots in later.</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: /saves grid + map toggle</div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;align-items:center;padding:4px 0"><div style="width:2px;height:13px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06);max-width:420px;margin:0 auto">
+        <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Creator profile · consumer view</div>
+        <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">The linktree replacement. Avatar, handle, Follow, real social links (no ghost slots here), their map + filterable places. Wears the creator's theme color when set.</div>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: /handle, one shareable public link</div>
+      </div>
+
+      <div style="margin-top:18px;background:#211d18;border-radius:12px;padding:10px 16px;display:flex;gap:26px;justify-content:center;align-items:center">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.1em;color:#f7f2e9">TAB BAR</div>
+        <div style="font-size:12px;color:#f7f2e9">Home</div><div style="font-size:12px;color:#f7f2e9">Search</div><div style="font-size:12px;color:#f7f2e9">Saves</div>
+        <div style="font-size:12px;color:#e8956b">Your page · verified creators only</div>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#b0a894">web: header nav</div>
+      </div>
+    </div>
+
+    <!-- CREATOR LANE -->
+    <div style="background:#faf6ec;border:1px solid #e8e0d0;border-radius:18px;padding:24px 26px">
+      <div style="font-size:11px;font-weight:700;letter-spacing:.14em;color:#9a3412">CREATOR · a mode, not a second app</div>
+      <div style="font-size:12.5px;color:#6b6357;margin:3px 0 18px">"This is MY page, it already exists, and I control it."</div>
+
+      <div style="display:flex;justify-content:center"><div style="background:#211d18;color:#f7f2e9;border-radius:999px;padding:6px 14px;font-size:10.5px;font-weight:600;letter-spacing:.06em">OUTREACH DM · LINK TO THEIR PAGE</div></div>
+      <div style="display:flex;flex-direction:column;align-items:center;padding:2px 0"><div style="width:2px;height:13px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+        <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Unclaimed page</div>
+        <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Their consumer profile + claim banner: "Built from your public posts. Yours to claim, edit, or delete." Looks like a gift, not a scrape.</div>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: same /handle page, same banner</div>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:center;padding:2px 0"><div style="width:2px;height:13px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+        <div style="display:flex;align-items:baseline;gap:10px"><div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Verify</div><div style="background:#fbf0da;color:#9a6700;border-radius:999px;padding:3px 9px;font-size:10px;font-weight:600">2 screens max</div></div>
+        <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Code in Instagram bio, or DM handshake. Least ceremony that is honest.</div>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: same modal flow</div>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:center;padding:2px 0"><div style="width:2px;height:13px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+      <div style="background:#fff;border:1.5px solid #c2410c;border-radius:12px;padding:12px 14px;box-shadow:0 2px 6px rgba(194,65,12,.12)">
+        <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Dashboard landing</div>
+        <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Page is live. "Post your link" share sheet prewired: the story post is the activation event.</div>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: same, minus story share</div>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:center;padding:2px 0"><div style="width:2px;height:13px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+        <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Dashboard · "Your page" tab</div>
+        <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Three numbers, large: clicks out to their videos, saves of their places, followers. One 30-day sparkline each, no vanity charts. Then the queue, then page preview.</div>
+        <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: same three numbers, wider</div>
+      </div>
+      <div style="height:16px;position:relative;margin:0 50px"><div style="position:absolute;left:0;right:0;top:8px;height:2px;background:#cbbfa6"></div><div style="position:absolute;left:50%;top:0;width:2px;height:8px;background:#cbbfa6"></div></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px">
+        <div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:0 0 2px"><div style="width:2px;height:10px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+            <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Off-the-record queue</div>
+            <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Each Mixed/Skip take: place, exact quote, link to the moment in the video. Publish / Keep private, equal weight. Batch allowed. Nothing goes public without them.</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: table + batch bar</div>
+          </div>
+        </div>
+        <div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:0 0 2px"><div style="width:2px;height:10px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="background:#fff;border:1px solid #e8e0d0;border-radius:12px;padding:12px 14px;box-shadow:0 1px 2px rgba(60,40,20,.06)">
+            <div style="font-family:Newsreader,serif;font-size:16.5px;font-weight:600">Page editor</div>
+            <div style="font-size:12px;line-height:1.45;color:#6b6357;margin-top:2px">Linktree parity in 5 minutes: reorder/add links, theme color, pin favorites, hide places, delete everything (one tap, real). Ghost slots visible only here.</div>
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#a16a3e;margin-top:7px">web: edit left, live preview right</div>
+          </div>
+          <div style="display:flex;flex-direction:column;align-items:center;padding:2px 0"><div style="width:2px;height:10px;background:#cbbfa6"></div><div style="width:0;border:5px solid transparent;border-top:7px solid #cbbfa6;border-bottom:0"></div></div>
+          <div style="border:1.5px dashed #d0b9a4;border-radius:10px;padding:8px 10px;background:rgba(255,255,255,.5)"><div style="font-size:11.5px;font-weight:600;color:#211d18">Updates the public profile</div><div style="font-size:10px;color:#6b6357">same screen the consumer lane ends on; theme color re-skins the brand slot, never the verdict colors</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- legend -->
+  <div style="display:flex;gap:22px;align-items:center;margin-top:26px;flex-wrap:wrap">
+    <div style="font-size:11px;font-weight:700;letter-spacing:.12em;color:#6b6357">LEGEND</div>
+    <div style="display:flex;align-items:center;gap:7px"><div style="width:26px;height:16px;background:#fff;border:1px solid #e8e0d0;border-radius:5px"></div><div style="font-size:11.5px;color:#6b6357">screen</div></div>
+    <div style="display:flex;align-items:center;gap:7px"><div style="width:26px;height:16px;background:#fff;border:1.5px solid #c2410c;border-radius:5px"></div><div style="font-size:11.5px;color:#6b6357">magic moment</div></div>
+    <div style="display:flex;align-items:center;gap:7px"><div style="width:26px;height:14px;background:#211d18;border-radius:999px"></div><div style="font-size:11.5px;color:#6b6357">entry point</div></div>
+    <div style="display:flex;align-items:center;gap:7px"><div style="width:26px;height:16px;border:1.5px dashed #d0b9a4;border-radius:5px"></div><div style="font-size:11.5px;color:#6b6357">outbound exit, labeled</div></div>
+    <div style="display:flex;align-items:center;gap:7px"><div style="width:26px;height:14px;background:#fbf0da;border-radius:999px"></div><div style="font-size:11.5px;color:#6b6357">gate, shown only in context</div></div>
+    <div style="margin-left:auto;font-size:11.5px;color:#6b6357">No restaurant-facing surface exists anywhere on this map, by design.</div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

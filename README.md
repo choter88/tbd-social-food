@@ -1,0 +1,242 @@
+# reel-ingest
+
+Local pipeline that turns Instagram Reel URLs (food reviewers reviewing
+restaurants) into structured rows in SQLite:
+
+```
+URL -> fetch (yt-dlp) -> transcribe (whisper) -> structure (Claude) -> SQLite
+                                                  ^ reads caption, transcript,
+                                                    and sampled video frames
+```
+
+Frames matter because reviewers often show the restaurant name only as
+on-screen text — never spoken, not in the caption. Claude reads the text
+straight from ~a dozen downscaled frames (dense near the start and end of
+the reel, where overlays usually sit). This costs roughly 1–2 cents per
+reel in vision tokens.
+
+v1 is ingest and extraction only — no UI, no map, no geocoding, no search.
+
+## Setup
+
+### 1. Homebrew installs
+
+```bash
+brew install ffmpeg whisper-cpp
+```
+
+- `ffmpeg` converts downloaded audio to the 16 kHz mono WAV whisper expects.
+- `whisper-cpp` provides the `whisper-cli` binary for local transcription.
+
+Python 3.12+ is required (`python3 --version` to check; `brew install
+python@3.12` if you're older than that).
+
+### 2. Whisper model download (one-time, ~1.6 GB)
+
+The brew package ships the binary but not the model weights:
+
+```bash
+mkdir -p models
+curl -L -o models/ggml-large-v3-turbo.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
+```
+
+`models/` is gitignored, so this download is a one-time local step.
+
+Transcription is local-only — the Anthropic API doesn't accept audio, so it
+can't stand in here. If the binary or model is missing, those reels get
+flagged `transcribe_failed` with a fix-it message in the `error` column, and
+the next batch run retries them (only status-`ok` posts are skipped).
+
+### 3. Python environment
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+playwright install chromium   # one-time browser download for `ingest collect`
+```
+
+`-e` is an "editable" install: the `ingest` command runs the code in this
+directory directly, so edits take effect without reinstalling.
+
+### 4. API key
+
+```bash
+cp .env.example .env
+# then edit .env and paste in your key
+```
+
+- `ANTHROPIC_API_KEY` — used for extraction (a Haiku-class model by default).
+  This is the only API key the pipeline needs; transcription runs locally.
+
+`.env` is gitignored. Never commit keys.
+
+### 5. Instagram cookies
+
+Fetching uses `yt-dlp --cookies-from-browser`: it reads your logged-in
+Instagram session straight from your browser, so there is no cookies file to
+manage (or accidentally commit). Just be logged in to Instagram in Chrome.
+Use a different browser with `--browser firefox` (or set `COOKIES_BROWSER`
+in `.env`).
+
+Note: on macOS the first run may pop a keychain prompt — that's yt-dlp
+asking permission to read the browser's cookie store.
+
+This is intended for fetching your own saved posts, from your own IP, with
+your own session. Batch mode sleeps a random `BATCH_SLEEP_MIN`–`BATCH_SLEEP_MAX`
+seconds (default 3–5s) between fetches — some pacing, deliberately not zero.
+Widen it in `.env` if you're doing a large batch and want more headroom
+against Instagram's automation detection.
+
+## Usage
+
+```bash
+# one reel, end to end
+ingest url https://www.instagram.com/reel/ABC123/
+
+# a file of URLs, one per line (blank lines and #comments are skipped)
+ingest batch urls.txt
+
+# a long unattended run: keep the Mac awake, log to a file, and watch it live
+# from another terminal with `tail -f batch.log`. PYTHONUNBUFFERED matters —
+# without it Python block-buffers into the file and the log sits empty for
+# ~30 reels at a time, and loses whatever is buffered if the process is
+# killed. Safe to Ctrl+C and rerun: finished reels are skipped.
+caffeinate -i env PYTHONUNBUFFERED=1 ingest batch urls.txt >> batch.log 2>&1
+
+# redo URLs even if already ingested
+ingest batch urls.txt --force
+
+# re-run only the extraction stage (e.g. after editing the prompt
+# in ingest/extract.py) — no re-fetching, no re-transcribing
+ingest reextract
+ingest reextract --post-id 42
+
+# where things stand
+ingest status
+
+# reclaim disk from old runs: deletes .wav files whose transcript is already
+# stored (new runs delete theirs automatically). Videos are never touched.
+ingest prune --dry-run
+ingest prune
+
+# rows for the validation tracker's T1_Extraction tab (Google Sheets):
+# copies predictions to the clipboard; paste into the first empty "#" cell
+# and Sheets splits the columns automatically
+ingest export | pbcopy
+
+# JSON export. Defaults to the food-related content types
+# (restaurant_review, fast_food, grocery_find) — home_cooking and other
+# are left out unless you ask for them.
+ingest export-json > demo.json
+ingest export-json --types all > demo.json
+ingest export-json --types restaurant_review > demo.json
+
+# collect reel URLs from creators' profiles (yt-dlp can't enumerate
+# profiles). Opens a real browser window and scrolls each reels tab like a
+# human would, borrowing your Instagram login from COOKIES_BROWSER's cookie
+# store so there's nothing to log into. One creator, several, or a file:
+ingest collect somehandle --limit 100 >> urls.txt
+ingest collect handle1 handle2 handle3 --limit 100 >> urls.txt
+ingest collect --from creators.txt --limit 100 >> urls.txt
+```
+
+Output is annotated with `# @handle` comment lines, which `batch` skips, so
+appending straight to `urls.txt` stays readable. A creator that fails
+(typo, private, deleted) is reported at the end and never aborts the rest.
+
+Cookie borrowing needs Full Disk Access for the terminal you run it from
+(macOS protects Safari's cookie store; the grant is per-application). If it
+can't read them it says so and falls back to the collect window's own
+session, kept in `.pw-profile/` — log in there once by hand and it persists.
+
+Then query the database directly:
+
+```bash
+sqlite3 reels.db "SELECT restaurant_name, city, overall_verdict FROM mentions"
+```
+
+For browsing rows (including the `dishes` JSON) instead of one-off queries,
+[DB Browser for SQLite](https://sqlitebrowser.org/) is a free GUI —
+`brew install --cask db-browser-for-sqlite`, then open `reels.db` and use its
+"Browse Data" / "Execute SQL" tabs.
+
+## How it's stored
+
+Three tables in `reels.db` (see [ingest/schema.sql](ingest/schema.sql)):
+
+- **`posts`** — the raw layer, written once per reel: caption, transcript,
+  metadata as fetched. Expensive to produce (network + transcription), so it
+  is never re-derived.
+- **`extractions`** — one row per extraction run (`ingest url` / `reextract`
+  call), holding whole-reel signals: `honesty_score`, `sponsorship_disclosed`.
+- **`mentions`** — one row per restaurant a reel actually names: location,
+  dishes, verdicts. A reel is usually about one restaurant (`mention_type`
+  `dedicated`); round-up/"best of" reels name several (`roundup`), so this
+  is a child table rather than a column on `extractions`.
+
+Both are cheap to re-produce, so `ingest reextract` just appends new rows.
+This split from `posts` exists because the extraction prompt will change
+many times; re-running it must never require re-fetching or re-transcribing.
+
+Things to know:
+
+- **Failures are flagged, not dropped.** Any stage failure records
+  `status` (`fetch_failed` / `transcribe_failed` / `extract_failed`) and the
+  error message on the post row, and the batch moves on.
+- **`low_content = 1`** marks reels whose transcript is under ~50 characters —
+  usually music-only reels. They still get extracted, because the caption
+  alone often names the restaurant and location.
+- **`location_source`** records where the location came from (`caption` /
+  `audio` / `video` / `none` — `video` means on-screen text or signage).
+  Reviewers often never say the location out loud. When it's `none`, the
+  location fields are null — the model is instructed never to guess a city,
+  and the code nulls the fields as a second line of defense.
+- **`reextract` appends rather than replaces**, so you can compare results
+  across prompt versions. The latest extraction row per post is the current one.
+- **`recommendation`** (`recommend` / `not_recommend` / `mixed` / `unclear`)
+  is a clean field for the map to filter/badge on, separate from the
+  free-text `overall_verdict`. `dishes` carries the per-dish verdict and
+  price; `total_price_if_stated` is the meal total when the reviewer states
+  one figure instead of itemizing.
+- **`rank`** captures a round-up's stated position for a restaurant (e.g. a
+  "Top 10" countdown), when the reel gives one. Null for dedicated reviews
+  and unordered round-ups.
+- **`content_type`** classifies the whole reel: `restaurant_review`,
+  `fast_food` chain takes, `grocery_find` hauls, `home_cooking`, or
+  `other`. Mentions are still extracted whatever the type — `export-json`
+  filters to the first three by default, and `--types all` includes the
+  rest. Null on extractions from before v8, which matches no filter.
+- **`honesty_score`** (0–1) and **`sponsorship_disclosed`** flag likely paid
+  or biased content: the score is the model's holistic read (uniform praise
+  with zero critique, "thanks to X for having us" phrasing, etc. pull it
+  down); the disclosure flag is only set on an explicit "#ad"/"gifted"/
+  "partnership" — it never infers disclosure from tone. Neither is a
+  guarantee; treat them as a triage signal, not ground truth.
+- **WAVs are deleted once transcribed.** They're only whisper's input; the
+  transcript lives in SQLite afterwards and ffmpeg can rebuild the audio
+  from the video if needed. `ingest prune` sweeps any left by older runs.
+- Downloaded videos stay in `media/` (gitignored) after processing — frames
+  are re-sampled from them on `reextract`, and a future transcription
+  improvement never needs to re-download. Reels run ~10–20 MB each, so
+  budget a few GB for a full collection.
+
+- **`items`** (one row per dish/drink, plus a venue-overall row) carries the
+  per-item `stance` — an ordinal `must_order / recommended / mentioned /
+  mixed / avoid`, deliberately never a number (numbers get averaged across
+  creators; averaging is what this product argues against). Quotes and
+  evidence spans are verbatim from the caption/transcript, enforced in code:
+  a paraphrased quote drops its row, a stance above `mentioned` with no
+  surviving evidence demotes to `mentioned`.
+
+## Development
+
+```bash
+python test_extract.py       # quick logic checks, no network or keys needed
+
+python eval_stance.py sample # re-extract the fixed eval sample, write eval/
+# ...hand-label eval/sample_labels.tsv...
+python eval_stance.py score  # kappa vs your labels, confusion matrix,
+                             # quote fidelity, invention rate, distribution
+```

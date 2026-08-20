@@ -1,0 +1,102 @@
+"""Smallest checks that fail if the pipeline's pure logic breaks.
+
+Run with: python test_extract.py  (no API keys or network needed)
+"""
+
+from ingest.extract import normalize
+from ingest.fetch import frame_times, parse_shortcode
+from ingest.transcribe import is_low_content
+
+
+def main() -> None:
+    # never-guess-a-city rule: location_source=none nulls the location fields
+    d = normalize({"mentions": [{"location_source": "none", "location_text": "somewhere",
+                                 "city": "NYC", "confidence": 1.5}],
+                   "honesty_score": 1.5})
+    assert d["mentions"][0]["location_text"] is None and d["mentions"][0]["city"] is None
+    assert d["mentions"][0]["confidence"] == 1.0  # clamped into [0, 1]
+    assert d["honesty_score"] == 1.0  # clamped into [0, 1]
+
+    d = normalize({"mentions": [{"location_source": "caption", "location_text": "5th Ave",
+                                 "city": "New York", "confidence": 0.9}],
+                   "honesty_score": 0.8})
+    assert d["mentions"][0]["city"] == "New York"
+
+    # a null restaurant name means name_source must be none, whatever the model said
+    d = normalize({"mentions": [{"restaurant_name": None, "name_source": "video",
+                                 "location_source": "caption", "confidence": 0.5}],
+                   "honesty_score": 0.5})
+    assert d["mentions"][0]["name_source"] == "none"
+
+    # a round-up with several mentions normalizes each one independently
+    d = normalize({"mentions": [
+        {"location_source": "video", "location_text": "A St", "city": "LA", "confidence": 0.9},
+        {"location_source": "none", "location_text": "junk", "city": "junk", "confidence": 2},
+    ], "honesty_score": 0.7})
+    assert d["mentions"][0]["city"] == "LA"
+    assert d["mentions"][1]["city"] is None
+    assert d["mentions"][1]["confidence"] == 1.0
+
+    # a reel that names no restaurant is a valid, empty mentions list
+    assert normalize({"mentions": [], "honesty_score": 0.1})["mentions"] == []
+
+    # per-item stance enforcement: quotes and evidence spans must appear
+    # character-for-character in the caption or transcript
+    cap = "Best chicken I had all year."
+    tr = "You have to get the pastrami. The fries were fine. We also got a burger."
+    d = normalize({"mentions": [{"location_source": "none", "confidence": 0.5, "items": [
+        # exact quote + exact evidence span: survives untouched
+        {"item": "pastrami", "stance": "must_order",
+         "verbatim_quote": "You have to get the pastrami.",
+         "evidence": [{"span": "You have to get", "marker": "imperative"}]},
+        # exact quote but fabricated evidence span: demoted to mentioned
+        {"item": "fries", "stance": "recommended",
+         "verbatim_quote": "The fries were fine.",
+         "evidence": [{"span": "fries were AMAZING", "marker": "superlative"}]},
+        # paraphrased quote: whole row dropped, never displayed
+        {"item": "burger", "stance": "recommended",
+         "verbatim_quote": "the burger was great",
+         "evidence": [{"span": "We also got a burger.", "marker": "reaction"}]},
+        # bare mention with no quote: fine as-is
+        {"item": "soda", "stance": "mentioned", "verbatim_quote": None,
+         "evidence": []},
+    ]}], "honesty_score": 0.5}, cap, tr)
+    items = d["mentions"][0]["items"]
+    assert [i["item"] for i in items] == ["pastrami", "fries", "soda"]
+    assert items[0]["stance"] == "must_order"
+    assert items[1]["stance"] == "mentioned" and items[1]["evidence"] == []
+    # a quote from the CAPTION (not transcript) also counts as verbatim
+    d = normalize({"mentions": [{"location_source": "none", "confidence": 0.5, "items": [
+        {"item": None, "item_type": "venue", "stance": "must_order",
+         "verbatim_quote": "Best chicken I had all year.",
+         "evidence": [{"span": "Best chicken", "marker": "superlative"}]},
+    ]}], "honesty_score": 0.5}, cap, tr)
+    assert d["mentions"][0]["items"][0]["stance"] == "must_order"
+
+    # shortcode parsing across the URL forms Instagram hands out
+    assert parse_shortcode("https://www.instagram.com/reel/ABC12_xyz-/?igsh=1") == "ABC12_xyz-"
+    assert parse_shortcode("https://www.instagram.com/reels/DEF456/") == "DEF456"
+    assert parse_shortcode("https://www.instagram.com/p/GHI789/") == "GHI789"
+    assert parse_shortcode("https://www.instagram.com/share/reel/opaque") is None
+
+    # frame sampling: dense at both ends (overlay text lives there), sparse
+    # middle, bounded count, valid timestamps
+    ts = frame_times(179.4)
+    assert ts == sorted(ts) and len(ts) <= 14
+    assert ts[0] <= 3 and ts[-1] >= 175
+    assert all(0 <= t < 179.4 for t in ts)
+    ts = frame_times(12)
+    assert ts and all(0 <= t <= 11.5 for t in ts)
+    assert frame_times(0.8) == [0.0]  # degenerate clip still yields one frame
+
+    # low-content flag threshold
+    assert is_low_content("")
+    assert is_low_content("   la la la  ")
+    assert not is_low_content(
+        "This tonkotsu ramen at the new spot downtown is genuinely incredible, 9/10.")
+
+    print("all checks passed")
+
+
+if __name__ == "__main__":
+    main()

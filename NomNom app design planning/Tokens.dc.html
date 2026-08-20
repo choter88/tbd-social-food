@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..700&display=swap" rel="stylesheet">
+<style>body{margin:0;background:#f4eee1}a{color:#c2410c;text-decoration:none}a:hover{color:#9a3412;text-decoration:underline}</style>
+</helmet>
+<div style="min-width:1240px;max-width:1280px;padding:44px 52px 60px;font-family:-apple-system,'SF Pro Text','Segoe UI',system-ui,sans-serif;color:#211d18">
+  <div style="display:flex;align-items:baseline;gap:18px">
+    <div style="font-family:Newsreader,Georgia,serif;font-weight:600;font-size:34px;color:#c2410c">NomNom</div>
+    <div style="font-family:Newsreader,Georgia,serif;font-size:22px">Token sheet</div>
+    <div style="margin-left:auto;font-size:12px;color:#6b6357"><a href="Screen Map.dc.html">1 Screen map</a> · <a href="Riffs.dc.html">2 Riffs</a> · <a href="NomNom Prototype.dc.html">3 Prototype</a> · Deliverable 4</div>
+  </div>
+  <div style="font-size:13px;color:#6b6357;margin-top:4px">Tokens are shared verbatim across mobile and web. Components adapt, tokens do not.</div>
+
+  <div style="display:grid;grid-template-columns:1.15fr 1fr;gap:28px;margin-top:26px;align-items:start">
+    <div style="display:flex;flex-direction:column;gap:22px">
+      <!-- COLOR -->
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:16px;padding:20px 22px">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.13em;color:#9a3412">COLOR ROLES</div>
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:14px">
+          <div><div style="height:52px;border-radius:10px;background:#c2410c"></div><div style="font-size:12px;font-weight:700;margin-top:6px">brand</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#c2410c</div></div>
+          <div><div style="height:52px;border-radius:10px;background:#9a3412"></div><div style="font-size:12px;font-weight:700;margin-top:6px">brand.pressed</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#9a3412</div></div>
+          <div><div style="height:52px;border-radius:10px;background:#f7f2e9;border:1px solid #e8e0d0"></div><div style="font-size:12px;font-weight:700;margin-top:6px">base</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#f7f2e9</div></div>
+          <div><div style="height:52px;border-radius:10px;background:#fff;border:1px solid #e8e0d0"></div><div style="font-size:12px;font-weight:700;margin-top:6px">card</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#ffffff</div></div>
+          <div><div style="height:52px;border-radius:10px;background:#211d18"></div><div style="font-size:12px;font-weight:700;margin-top:6px">ink</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#211d18</div></div>
+          <div><div style="height:52px;border-radius:10px;background:#6b6357"></div><div style="font-size:12px;font-weight:700;margin-top:6px">ink.secondary</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#6b6357</div></div>
+          <div><div style="height:52px;border-radius:10px;background:#e5dcc8"></div><div style="font-size:12px;font-weight:700;margin-top:6px">hairline</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#e5dcc8</div></div>
+          <div><div style="height:52px;border-radius:10px;background:#eee5cf"></div><div style="font-size:12px;font-weight:700;margin-top:6px">map.base</div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">#eee5cf</div></div>
+        </div>
+        <div style="font-size:11px;font-weight:700;letter-spacing:.13em;color:#9a3412;margin-top:20px">SEMANTIC VERDICTS · RESERVED</div>
+        <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:12px">
+          <div><div style="height:40px;border-radius:10px;background:#e4f2e7;display:flex;align-items:center;justify-content:center"><span style="color:#1a7f37;font-size:9.5px;font-weight:700;letter-spacing:.07em">RECOMMENDS</span></div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#6b6357;margin-top:5px">#1a7f37 / #e4f2e7</div></div>
+          <div><div style="height:40px;border-radius:10px;background:#fce8ee;display:flex;align-items:center;justify-content:center"><span style="color:#be123c;font-size:9.5px;font-weight:700;letter-spacing:.07em">MUST ORDER</span></div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#6b6357;margin-top:5px">#be123c / #fce8ee</div></div>
+          <div><div style="height:40px;border-radius:10px;background:#fbf0da;display:flex;align-items:center;justify-content:center"><span style="color:#9a6700;font-size:9.5px;font-weight:700;letter-spacing:.07em">MIXED</span></div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#6b6357;margin-top:5px">#9a6700 / #fbf0da</div></div>
+          <div><div style="height:40px;border-radius:10px;background:#fbe5e2;display:flex;align-items:center;justify-content:center"><span style="color:#b3261c;font-size:9.5px;font-weight:700;letter-spacing:.07em">SKIP</span></div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#6b6357;margin-top:5px">#b3261c / #fbe5e2</div></div>
+          <div><div style="height:40px;border-radius:10px;background:#eee9fb;display:flex;align-items:center;justify-content:center"><span style="color:#6d28d9;font-size:9.5px;font-weight:700;letter-spacing:.07em">TRIED</span></div><div style="font-family:ui-monospace,Menlo,monospace;font-size:10px;color:#6b6357;margin-top:5px">#6d28d9 / #eee9fb</div></div>
+        </div>
+        <div style="font-size:12px;line-height:1.55;color:#6b6357;margin-top:14px;border-top:1px solid #f1ead9;padding-top:12px">Three laws. Verdict hues never decorate anything that is not a verdict. Brand orange never paints a verdict. A creator's theme color may re-skin the <b>brand slot only</b> (their page header, their follow button); semantics never re-theme. Dark mode: every token above is named by role, so a dark theme remaps base, card, ink and re-tunes verdict tints without touching components. Noted for readiness, not designed at v1.</div>
+      </div>
+      <!-- LINKS -->
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:16px;padding:20px 22px">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.13em;color:#9a3412">THE THREE LINKS</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;margin-top:14px">
+          <div><div style="font-size:12.5px;font-weight:700">Outbound attribution</div><div style="font-size:11.5px;color:#6b6357;line-height:1.5;margin-top:3px">Always names the destination, opens externally, brand-colored text.</div><div style="margin-top:8px;font-size:12.5px;font-weight:600;color:#c2410c">Watch on TikTok · 3:12</div></div>
+          <div><div style="font-size:12.5px;font-weight:700">Internal navigation</div><div style="font-size:11.5px;color:#6b6357;line-height:1.5;margin-top:3px">Cards, chips, handles. No link styling, just tappable surface.</div><div style="margin-top:8px;background:#f7f2e9;border-radius:999px;display:inline-block;padding:6px 12px;font-size:12px;font-weight:600">@noodlemaps</div></div>
+          <div><div style="font-size:12.5px;font-weight:700">Actions</div><div style="font-size:11.5px;color:#6b6357;line-height:1.5;margin-top:3px">Directions, Save, Follow, Claim. Buttons, brand when primary.</div><div style="margin-top:8px;background:#c2410c;color:#fff;border-radius:10px;display:inline-block;padding:8px 16px;font-size:12.5px;font-weight:700">Directions</div></div>
+        </div>
+        <div style="font-size:11.5px;color:#6b6357;margin-top:12px">If something blue and underlined appears, something has gone wrong.</div>
+      </div>
+    </div>
+
+    <div style="display:flex;flex-direction:column;gap:22px">
+      <!-- TYPE -->
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:16px;padding:20px 22px">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.13em;color:#9a3412">TYPE · NEWSREADER + SYSTEM SANS</div>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-top:14px">
+          <div style="display:flex;align-items:baseline;gap:12px"><span style="font-family:Newsreader,Georgia,serif;font-size:38px;font-weight:600;line-height:1">1,284</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">display/38 · dashboard numbers</span></div>
+          <div style="display:flex;align-items:baseline;gap:12px"><span style="font-family:Newsreader,Georgia,serif;font-size:27px;font-weight:600;line-height:1.1">Noodle Field</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">title/27 · place names, mastheads</span></div>
+          <div style="display:flex;align-items:baseline;gap:12px"><span style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:20px;line-height:1.3">"The quote is the photograph."</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">quote/20 italic · hero quotes</span></div>
+          <div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:14.5px;font-weight:600">Knife-cut beef noodle soup</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">body-strong/14.5 · dish names, buttons</span></div>
+          <div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:12.5px;color:#6b6357">Saved from @lupeeats.la's video</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">meta/12.5 · provenance, helper lines</span></div>
+          <div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:10.5px;font-weight:700;letter-spacing:.08em;color:#1a7f37">RECOMMENDS</span><span style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">badge/10.5 caps · verdicts, section labels</span></div>
+        </div>
+        <div style="font-size:11.5px;color:#6b6357;margin-top:12px;border-top:1px solid #f1ead9;padding-top:10px">Serif carries identity and judgment (names, quotes, numbers). Sans carries interface. Nothing below 10.5. Quotes always in quotation marks; a creator's own "9/10 for me" may appear inside a quote, never as UI.</div>
+      </div>
+      <!-- SPACING -->
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:16px;padding:20px 22px">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.13em;color:#9a3412">SPACE · RADIUS · TOUCH</div>
+        <div style="display:flex;align-items:flex-end;gap:8px;margin-top:14px">
+          <div style="width:4px;height:4px;background:#e3b28f"></div><div style="width:8px;height:8px;background:#e3b28f"></div><div style="width:12px;height:12px;background:#e3b28f"></div><div style="width:16px;height:16px;background:#dd9668"></div><div style="width:20px;height:20px;background:#dd9668"></div><div style="width:24px;height:24px;background:#c2410c"></div><div style="width:32px;height:32px;background:#c2410c"></div>
+          <div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357;margin-left:6px">4 · 8 · 12 · 16 · 20 · 24 · 32</div>
+        </div>
+        <div style="display:flex;gap:10px;margin-top:16px;align-items:center">
+          <div style="width:54px;height:34px;border:1.5px solid #c2410c;border-radius:999px;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#c2410c">999</div>
+          <div style="width:54px;height:34px;border:1.5px solid #6b6357;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#6b6357">10</div>
+          <div style="width:54px;height:34px;border:1.5px solid #6b6357;border-radius:14px;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#6b6357">14</div>
+          <div style="width:54px;height:34px;border:1.5px solid #6b6357;border-radius:16px 16px 0 0;display:flex;align-items:center;justify-content:center;font-size:9px;font-weight:700;color:#6b6357">22</div>
+          <div style="font-family:ui-monospace,Menlo,monospace;font-size:10.5px;color:#6b6357">chips · buttons · cards · sheets</div>
+        </div>
+        <div style="font-size:11.5px;color:#6b6357;margin-top:12px">Screen gutter 16. Hit targets never under 44pt. Grid is 4pt everywhere, both platforms.</div>
+      </div>
+      <!-- MAPPING -->
+      <div style="background:#fff;border:1px solid #e8e0d0;border-radius:16px;padding:20px 22px">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.13em;color:#9a3412">MOBILE TO WEB · COMPONENTS ADAPT</div>
+        <div style="margin-top:12px;font-size:12px">
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:7px 0;border-bottom:2px solid #211d18;font-weight:700;font-size:10.5px;letter-spacing:.08em;color:#6b6357"><div>MOBILE · 390PT</div><div>WEB / TABLET</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #f1ead9"><div>Bottom sheet over map</div><div style="color:#6b6357">Left side panel, map full-bleed</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #f1ead9"><div>Place detail sheet</div><div style="color:#6b6357">Widened right pane</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #f1ead9"><div>Tab bar</div><div style="color:#6b6357">Header nav</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #f1ead9"><div>Floating search pill</div><div style="color:#6b6357">Header omnibox</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #f1ead9"><div>Share-sheet save</div><div style="color:#6b6357">Paste-a-link box</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #f1ead9"><div>Creator page</div><div style="color:#6b6357">nomnom.la/handle, the one link in bio</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0;border-bottom:1px solid #f1ead9"><div>Manage creators sheet</div><div style="color:#6b6357">Modal table, batch actions</div></div>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;padding:8px 0"><div>Cards, badges, chips, quotes</div><div style="color:#6b6357">Verbatim, shared tokens</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

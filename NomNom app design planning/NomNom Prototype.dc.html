@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..700&display=swap" rel="stylesheet">
+<style>body{margin:0;background:#ece4d2}a{color:#c2410c;text-decoration:none}a:hover{color:#9a3412;text-decoration:underline}@keyframes nnspin{to{transform:rotate(360deg)}}</style>
+</helmet>
+<div style="min-height:100vh;display:flex;align-items:flex-start;justify-content:center;gap:44px;padding:38px 30px 60px;font-family:-apple-system,'SF Pro Text','Segoe UI',system-ui,sans-serif">
+
+  <!-- JUMP RAIL -->
+  <div style="width:240px;flex:none;position:sticky;top:38px">
+    <div style="font-family:Newsreader,Georgia,serif;font-weight:600;font-size:26px;color:#c2410c">NomNom</div>
+    <div style="font-size:12px;color:#6b6357;margin:2px 0 18px">Interactive prototype · 390pt. Tap through in the phone, or jump here.</div>
+    <sc-for list="{{ railGroups }}" as="grp" hint-placeholder-count="3">
+      <div style="margin-bottom:16px">
+        <div style="font-size:10px;font-weight:700;letter-spacing:.13em;color:#9a3412;margin-bottom:6px">{{ grp.title }}</div>
+        <div style="display:flex;flex-direction:column;gap:4px">
+          <sc-for list="{{ grp.items }}" as="it" hint-placeholder-count="4">
+            <div onClick="{{ it.go }}" style="cursor:pointer;border-radius:10px;padding:7px 10px;background:{{ it.bg }};border:1px solid {{ it.bd }}" style-hover="background:#fff">
+              <div style="font-size:13px;font-weight:600;color:#211d18">{{ it.label }}</div>
+              <sc-if value="{{ it.sub }}" hint-placeholder-val="{{ true }}"><div style="font-family:ui-monospace,Menlo,monospace;font-size:9.5px;color:#a16a3e;margin-top:1px">{{ it.sub }}</div></sc-if>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+    </sc-for>
+    <div style="font-size:11.5px;color:#6b6357;border-top:1px solid #d8cdb8;padding-top:12px;line-height:1.7">Deliverables: <a href="Screen Map.dc.html">1 Screen map</a> · <a href="Riffs.dc.html">2 Riffs</a> · 3 Prototype · <a href="Tokens.dc.html">4 Tokens</a></div>
+  </div>
+
+  <!-- DEVICE -->
+  <x-import component-from-global-scope="IOSDevice" from="./ios-frame.jsx" hint-size="402px,874px">
+    <div style="width:100%;height:100%;position:relative;background:#f7f2e9;overflow:hidden;font-family:-apple-system,'SF Pro Text','Segoe UI',system-ui,sans-serif;color:#211d18">
+
+      <!-- ══ HOME ══ -->
+      <sc-if value="{{ isHome }}" hint-placeholder-val="{{ true }}">
+      <div data-screen-label="Home" style="position:absolute;inset:0">
+        <!-- map -->
+        <div style="position:absolute;inset:0;background:#eee5cf;background-image:repeating-linear-gradient(0deg,transparent 0,transparent 55px,rgba(255,255,255,.85) 55px,rgba(255,255,255,.85) 59px),repeating-linear-gradient(90deg,transparent 0,transparent 71px,rgba(255,255,255,.85) 71px,rgba(255,255,255,.85) 75px)">
+          <div style="position:absolute;left:-40px;top:180px;width:520px;height:14px;background:#fff;transform:rotate(-14deg);box-shadow:0 0 0 1px rgba(60,40,20,.04)"></div>
+          <div style="position:absolute;left:150px;top:-60px;width:14px;height:560px;background:#fff;transform:rotate(18deg)"></div>
+          <div style="position:absolute;left:230px;top:60px;width:130px;height:90px;background:#dce6cf;border-radius:44% 56% 60% 40%"></div>
+          <div style="position:absolute;left:36px;top:330px;width:110px;height:70px;background:#dce6cf;border-radius:50% 46% 58% 42%"></div>
+          <div style="position:absolute;left:56px;top:130px;font-size:9px;font-weight:700;letter-spacing:.2em;color:#a89f8c">KOREATOWN</div>
+          <div style="position:absolute;left:216px;top:216px;font-size:9px;font-weight:700;letter-spacing:.2em;color:#a89f8c">ECHO PARK</div>
+          <div style="position:absolute;left:238px;top:406px;font-size:9px;font-weight:700;letter-spacing:.2em;color:#a89f8c">BOYLE HTS</div>
+          <div style="position:absolute;left:210px;top:330px;font-size:9px;font-weight:700;letter-spacing:.2em;color:#a89f8c">DTLA</div>
+          <sc-for list="{{ pins }}" as="pin" hint-placeholder-count="6">
+            <div onClick="{{ pin.open }}" style="position:absolute;left:{{ pin.x }}%;top:{{ pin.y }}%;transform:translate(-50%,-50%);cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:3px">
+              <div style="width:21px;height:21px;border-radius:50%;background:{{ pin.c }};border:2.5px solid #fff;box-shadow:0 2px 6px rgba(40,25,10,.3)"></div>
+              <sc-if value="{{ pin.tag }}" hint-placeholder-val="{{ false }}"><div style="background:#211d18;color:#f7f2e9;font-size:9.5px;font-weight:600;padding:3px 7px;border-radius:6px;white-space:nowrap">{{ pin.tag }}</div></sc-if>
+            </div>
+          </sc-for>
+        </div>
+        <!-- floating wordmark + search -->
+        <div style="position:absolute;top:66px;left:14px;right:14px;display:flex;gap:8px;align-items:center">
+          <div style="background:#fff;border-radius:999px;padding:9px 14px;box-shadow:0 2px 10px rgba(40,25,10,.14);font-family:Newsreader,Georgia,serif;font-weight:600;font-size:16px;color:#c2410c">NomNom</div>
+          <div onClick="{{ goSearch }}" style="flex:1;background:#fff;border-radius:999px;padding:10px 15px;box-shadow:0 2px 10px rgba(40,25,10,.14);font-size:13.5px;color:#8a8071;cursor:pointer">Dish, place, city, or @creator</div>
+        </div>
+        <!-- bottom sheet -->
+        <div onPointerMove="{{ sheetMove }}" onPointerUp="{{ sheetUp }}" style="position:absolute;left:0;right:0;bottom:76px;height:706px;transform:{{ sheetY }};transition:{{ sheetTrans }};background:#f7f2e9;border-radius:22px 22px 0 0;box-shadow:0 -8px 30px rgba(40,25,10,.16);touch-action:none">
+          <div onPointerDown="{{ sheetDown }}" style="cursor:grab;padding:9px 16px 4px">
+            <div style="width:40px;height:4.5px;border-radius:99px;background:#d3c8b2;margin:0 auto 10px"></div>
+            <div style="display:flex;gap:7px;align-items:center">
+              <div style="display:flex;background:#eae2cf;border-radius:999px;padding:2.5px">
+                <div onClick="{{ setFollowing }}" style="padding:6px 13px;border-radius:999px;font-size:12.5px;font-weight:600;cursor:pointer;background:{{ segFollowBg }};color:{{ segFollowC }};box-shadow:{{ segFollowSh }}">Following</div>
+                <div onClick="{{ setEveryone }}" style="padding:6px 13px;border-radius:999px;font-size:12.5px;font-weight:600;cursor:pointer;background:{{ segAllBg }};color:{{ segAllC }};box-shadow:{{ segAllSh }}">Everyone</div>
+              </div>
+              <div style="display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;-ms-overflow-style:none">
+                <div onClick="{{ openManage }}" style="flex:none;border:1px solid #d8cdb8;background:#fff;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;color:#211d18;cursor:pointer">Creators · 5</div>
+                <sc-for list="{{ chips }}" as="ch" hint-placeholder-count="3">
+                  <div onClick="{{ ch.tap }}" style="flex:none;border:1px solid {{ ch.bd }};background:{{ ch.bg }};color:{{ ch.c }};border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer">{{ ch.label }}</div>
+                </sc-for>
+              </div>
+            </div>
+          </div>
+          <div style="position:absolute;top:74px;bottom:0;left:0;right:0;overflow-y:auto;padding:6px 14px 20px;display:flex;flex-direction:column;gap:10px">
+            <div style="font-size:11px;color:#8a8071;padding:0 2px">{{ resultCount }} places in view · pan the map to re-rank</div>
+            <sc-for list="{{ cards }}" as="p" hint-placeholder-count="4">
+              <div onClick="{{ p.open }}" style="background:#fff;border-radius:16px;padding:15px 16px 12px;box-shadow:0 1px 3px rgba(60,40,20,.07);cursor:pointer" style-hover="box-shadow:0 3px 12px rgba(60,40,20,.13)">
+                <div style="display:flex;align-items:center;gap:7px">
+                  <span style="background:{{ p.vbg }};color:{{ p.vc }};font-size:10.5px;font-weight:700;letter-spacing:.07em;padding:4px 9px;border-radius:999px">{{ p.vlabel }}</span>
+                  <sc-if value="{{ p.mustLabel }}" hint-placeholder-val="{{ false }}"><span style="background:#fce8ee;color:#be123c;font-size:10.5px;font-weight:700;padding:4px 9px;border-radius:999px">{{ p.mustLabel }}</span></sc-if>
+                  <sc-if value="{{ p.agree }}" hint-placeholder-val="{{ false }}"><span style="background:#e4f2e7;color:#14532d;font-size:10.5px;font-weight:700;padding:4px 9px;border-radius:999px">{{ p.agree }} AGREE</span></sc-if>
+                  <span style="margin-left:auto;font-size:12px;color:#8a8071">{{ p.dist }}</span>
+                </div>
+                <div style="font-family:Newsreader,Georgia,serif;font-size:20px;font-weight:600;margin-top:8px">{{ p.name }}</div>
+                <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:15.5px;line-height:1.4;color:#3d372e;margin-top:3px">"{{ p.quote }}"</div>
+                <div style="display:flex;align-items:center;gap:7px;margin-top:10px">
+                  <div style="width:21px;height:21px;border-radius:50%;background:{{ p.abg }};color:{{ p.afg }};font-size:9.5px;font-weight:700;display:flex;align-items:center;justify-content:center">{{ p.ai }}</div>
+                  <span style="font-size:12.5px;font-weight:600">@{{ p.h }}</span>
+                  <span style="font-size:12px;color:#8a8071">· {{ p.hood }}</span>
+                </div>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ PLACE DETAIL ══ -->
+      <sc-if value="{{ isPlace }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Place detail" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="padding:64px 16px 40px">
+          <div onClick="{{ back }}" style="display:inline-flex;align-items:center;gap:5px;background:#fff;border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:600;box-shadow:0 1px 4px rgba(60,40,20,.1);cursor:pointer;margin-bottom:12px"><span style="display:inline-block;width:7px;height:7px;border-left:2px solid #211d18;border-bottom:2px solid #211d18;transform:rotate(45deg)"></span>Map</div>
+          <div style="font-family:Newsreader,Georgia,serif;font-size:27px;font-weight:600;line-height:1.1">{{ place.name }}</div>
+          <div style="font-size:13px;color:#6b6357;margin-top:3px">{{ place.addr }}, {{ place.hood }} · {{ place.dist }}</div>
+          <div style="display:flex;gap:9px;margin-top:12px">
+            <div onClick="{{ noopToastDirections }}" style="flex:1;background:#c2410c;color:#fff;border-radius:12px;padding:12px 0;text-align:center;font-size:14.5px;font-weight:700;cursor:pointer;min-height:44px;box-sizing:border-box" style-active="background:#9a3412">Directions</div>
+            <div onClick="{{ toggleSave }}" style="flex:1;background:{{ saveBtnBg }};color:{{ saveBtnC }};border:1.5px solid #c2410c;border-radius:12px;padding:11px 0;text-align:center;font-size:14.5px;font-weight:700;cursor:pointer;min-height:44px;box-sizing:border-box">{{ saveBtnLabel }}</div>
+          </div>
+          <!-- hero -->
+          <div style="background:#fff;border-radius:16px;padding:16px;margin-top:14px;box-shadow:0 1px 3px rgba(60,40,20,.07)">
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="background:{{ place.vbg }};color:{{ place.vc }};font-size:11px;font-weight:700;letter-spacing:.07em;padding:5px 10px;border-radius:999px">{{ place.vlabel }}</span>
+              <span style="font-size:12.5px;color:#6b6357">said by</span>
+              <div onClick="{{ goCreator }}" style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                <div style="width:21px;height:21px;border-radius:50%;background:{{ place.abg }};color:{{ place.afg }};font-size:9.5px;font-weight:700;display:flex;align-items:center;justify-content:center">{{ place.ai }}</div>
+                <span style="font-size:12.5px;font-weight:600">@{{ place.h }}</span>
+              </div>
+            </div>
+            <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:20px;line-height:1.35;margin-top:10px">"{{ place.heroQuote }}"</div>
+            <div onClick="{{ noopToastVideo }}" style="display:inline-block;margin-top:10px;font-size:12.5px;font-weight:600;color:#c2410c;cursor:pointer">From this video on TikTok · 3:12</div>
+          </div>
+          <!-- dish groups -->
+          <sc-for list="{{ dishGroups }}" as="g" hint-placeholder-count="4">
+            <div style="margin-top:14px">
+              <div style="display:flex;align-items:center;gap:8px">
+                <span style="background:{{ g.bg }};color:{{ g.c }};font-size:10.5px;font-weight:700;letter-spacing:.09em;padding:4px 10px;border-radius:999px">{{ g.label }}</span>
+                <div style="flex:1;height:1px;background:#e5dcc8"></div>
+              </div>
+              <div style="background:#fff;border-radius:14px;margin-top:8px;box-shadow:0 1px 3px rgba(60,40,20,.06);overflow:hidden">
+                <sc-for list="{{ g.items }}" as="d" hint-placeholder-count="2">
+                  <div style="padding:11px 14px;border-bottom:1px solid #f1ead9;filter:{{ d.blur }}">
+                    <div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:14.5px;font-weight:600">{{ d.n }}</span><span style="margin-left:auto;font-size:13px;color:#6b6357">{{ d.p }}</span></div>
+                    <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13.5px;color:#57503f;margin-top:2px">"{{ d.q }}"</div>
+                  </div>
+                </sc-for>
+                <sc-if value="{{ g.lockNote }}" hint-placeholder-val="{{ false }}">
+                  <div style="padding:9px 14px;background:#faf5ea;display:flex;align-items:center;gap:8px">
+                    <div style="width:10px;height:8px;border-radius:2px;background:#8a8071;position:relative"><div style="position:absolute;top:-5px;left:1.5px;width:7px;height:6px;border:1.5px solid #8a8071;border-bottom:0;border-radius:4px 4px 0 0;box-sizing:border-box"></div></div>
+                    <span style="font-size:11.5px;color:#6b6357">{{ g.lockNote }}</span>
+                  </div>
+                </sc-if>
+              </div>
+            </div>
+          </sc-for>
+          <div style="font-size:12.5px;color:#6b6357;margin-top:12px;padding:0 2px">Also tried: tteokbokki, corn cheese, barley tea · quotes in the video</div>
+          <!-- same video strip -->
+          <div style="margin-top:16px">
+            <div style="font-size:11px;font-weight:700;letter-spacing:.1em;color:#9a3412">FROM THE SAME VIDEO · 7 SPOTS</div>
+            <div style="display:flex;gap:7px;overflow-x:auto;margin-top:8px;padding-bottom:4px">
+              <sc-for list="{{ sameVideo }}" as="s" hint-placeholder-count="5">
+                <div style="flex:none;background:#fff;border-radius:999px;padding:7px 12px;display:flex;align-items:center;gap:6px;box-shadow:0 1px 3px rgba(60,40,20,.07)"><div style="width:8px;height:8px;border-radius:50%;background:{{ s.c }}"></div><span style="font-size:12px;font-weight:600;white-space:nowrap">{{ s.n }}</span></div>
+              </sc-for>
+            </div>
+          </div>
+          <!-- agreement -->
+          <div style="background:#e4f2e7;border-radius:14px;padding:12px 14px;margin-top:14px;display:flex;align-items:center;gap:10px">
+            <div style="display:flex"><div style="width:24px;height:24px;border-radius:50%;background:#efd7bd;color:#7c4a21;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #e4f2e7">KP</div><div style="width:24px;height:24px;border-radius:50%;background:#dfd8ea;color:#4c3a75;font-size:10px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #e4f2e7;margin-left:-7px">ET</div></div>
+            <div style="font-size:12.5px;color:#14532d;line-height:1.35"><b>2 creators independently recommend this place.</b> That happens for 4% of places.</div>
+          </div>
+          <div onClick="{{ noopToastVideo }}" style="margin-top:14px;background:#211d18;color:#f7f2e9;border-radius:12px;padding:13px 0;text-align:center;font-size:14px;font-weight:700;cursor:pointer">Watch the video on TikTok</div>
+          <div style="text-align:center;font-size:10.5px;color:#8a8071;margin-top:5px">opens the TikTok app · nothing is re-hosted</div>
+          <div onClick="{{ toggleTranscript }}" style="margin-top:12px;font-size:12.5px;font-weight:600;color:#c2410c;cursor:pointer">{{ transcriptLabel }}</div>
+          <sc-if value="{{ showTranscript }}" hint-placeholder-val="{{ false }}">
+            <div style="background:#fff;border-radius:12px;padding:12px 14px;margin-top:8px;font-size:12.5px;line-height:1.55;color:#57503f">Summary of the clip: Kenji orders the knife-cut beef noodle soup, the wontons, and the scallion pancake. He calls the broth "the whole point," prices the meal at $32 for two, and says he has been back three times since filming. Wings reviewed at 4:41.</div>
+          </sc-if>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ SAVE MOMENT ══ -->
+      <sc-if value="{{ isSave }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Save moment" style="position:absolute;inset:0;background:#211d18;overflow-y:auto">
+        <div style="padding:70px 18px 40px;color:#f7f2e9">
+          <div style="display:flex;align-items:center;gap:10px">
+            <sc-if value="{{ saveSpinning }}" hint-placeholder-val="{{ false }}"><div style="width:16px;height:16px;border-radius:50%;border:2.5px solid rgba(247,242,233,.25);border-top-color:#e8956b;animation:nnspin .8s linear infinite"></div></sc-if>
+            <div style="font-size:12px;font-weight:700;letter-spacing:.12em;color:#e8956b">{{ saveHeadline }}</div>
+          </div>
+          <div style="font-family:Newsreader,Georgia,serif;font-size:24px;font-weight:600;margin-top:8px;line-height:1.2">Shared from Instagram<br>@lupeeats.la, March 12</div>
+          <div style="margin-top:22px;display:flex;flex-direction:column;gap:12px">
+            <div style="opacity:{{ s1o }};transform:{{ s1t }};transition:all .5s cubic-bezier(.2,.8,.2,1)">
+              <div style="font-size:10.5px;font-weight:700;letter-spacing:.12em;color:#b0a894">PLACE IDENTIFIED</div>
+              <div style="background:#f7f2e9;color:#211d18;border-radius:14px;padding:13px 15px;margin-top:6px">
+                <div style="font-family:Newsreader,Georgia,serif;font-size:19px;font-weight:600">Mariscos La Sirena</div>
+                <div style="font-size:12px;color:#6b6357">2210 E 1st St, Boyle Heights</div>
+              </div>
+            </div>
+            <div style="opacity:{{ s2o }};transform:{{ s2t }};transition:all .5s cubic-bezier(.2,.8,.2,1)">
+              <div style="font-size:10.5px;font-weight:700;letter-spacing:.12em;color:#b0a894">3 DISH VERDICTS EXTRACTED</div>
+              <div style="background:#f7f2e9;color:#211d18;border-radius:14px;margin-top:6px;overflow:hidden">
+                <sc-for list="{{ saveDishes }}" as="d" hint-placeholder-count="3">
+                  <div style="display:flex;align-items:center;gap:8px;padding:10px 15px;border-bottom:1px solid #ece4d2">
+                    <span style="font-size:13.5px;font-weight:600">{{ d.n }}</span>
+                    <span style="margin-left:auto;background:{{ d.bg }};color:{{ d.c }};font-size:9.5px;font-weight:700;letter-spacing:.06em;padding:3px 8px;border-radius:999px">{{ d.s }}</span>
+                    <span style="font-size:12px;color:#6b6357;width:42px;text-align:right">{{ d.p }}</span>
+                  </div>
+                </sc-for>
+              </div>
+            </div>
+            <div style="opacity:{{ s3o }};transform:{{ s3t }};transition:all .5s cubic-bezier(.2,.8,.2,1);display:flex;align-items:center;gap:10px;background:rgba(247,242,233,.08);border:1px solid rgba(247,242,233,.15);border-radius:14px;padding:12px 15px">
+              <span style="background:#e4f2e7;color:#1a7f37;font-size:10.5px;font-weight:700;letter-spacing:.07em;padding:4px 10px;border-radius:999px">RECOMMENDS</span>
+              <span style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:14px;color:#f7f2e9">"lives in my head rent free"</span>
+            </div>
+            <div style="opacity:{{ s4o }};transform:{{ s4t }};transition:all .5s cubic-bezier(.2,.8,.2,1)">
+              <div style="background:#eee5cf;border-radius:14px;height:110px;position:relative;overflow:hidden;background-image:repeating-linear-gradient(0deg,transparent 0,transparent 26px,rgba(255,255,255,.8) 26px,rgba(255,255,255,.8) 28px),repeating-linear-gradient(90deg,transparent 0,transparent 34px,rgba(255,255,255,.8) 34px,rgba(255,255,255,.8) 36px)">
+                <div style="position:absolute;left:50%;top:{{ pinTop }};transform:translate(-50%,-50%);transition:top .6s cubic-bezier(.2,.9,.3,1.3);width:22px;height:22px;border-radius:50%;background:#1a7f37;border:3px solid #fff;box-shadow:0 3px 8px rgba(0,0,0,.35)"></div>
+                <div style="position:absolute;left:0;right:0;bottom:8px;text-align:center;font-size:10.5px;font-weight:700;letter-spacing:.1em;color:#7a7361">PINNED TO YOUR MAP</div>
+              </div>
+            </div>
+          </div>
+          <div style="opacity:{{ s5o }};transition:opacity .5s;display:flex;gap:9px;margin-top:20px">
+            <div onClick="{{ openSavedPlace }}" style="flex:1;background:#c2410c;color:#fff;border-radius:12px;padding:13px 0;text-align:center;font-size:14px;font-weight:700;cursor:pointer" style-active="background:#9a3412">View place</div>
+            <div onClick="{{ goSaves }}" style="flex:1;border:1.5px solid rgba(247,242,233,.4);color:#f7f2e9;border-radius:12px;padding:12px 0;text-align:center;font-size:14px;font-weight:700;cursor:pointer">Done</div>
+          </div>
+          <div onClick="{{ replaySave }}" style="opacity:{{ s5o }};transition:opacity .5s;text-align:center;font-size:12px;color:#b0a894;margin-top:14px;cursor:pointer">Replay the moment</div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ SEARCH ══ -->
+      <sc-if value="{{ isSearch }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Search" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="padding:64px 16px 100px">
+          <div style="background:#fff;border:1.5px solid #c2410c;border-radius:14px;padding:12px 15px;font-size:15px;color:#211d18;box-shadow:0 2px 8px rgba(194,65,12,.1)">knife cut noodles<span style="display:inline-block;width:2px;height:16px;background:#c2410c;margin-left:2px;vertical-align:-3px"></span></div>
+          <div style="font-size:10.5px;color:#8a8071;margin:10px 2px 6px">One field, four answers: a dish filters, a place jumps, a city moves the map, an @handle opens the creator.</div>
+          <div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:6px">
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:600">Tacos · 112</div>
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:600">Noodles · 74</div>
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:600">Birria · 38</div>
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:600">Breakfast burrito · 41</div>
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:7px 12px;font-size:12px;font-weight:600">Omakase · 19</div>
+          </div>
+          <div style="font-size:11px;font-weight:700;letter-spacing:.1em;color:#9a3412;margin:18px 2px 8px">2 PLACES</div>
+          <div style="background:#fff;border-radius:14px;box-shadow:0 1px 3px rgba(60,40,20,.06);overflow:hidden">
+            <div onClick="{{ openNoodleField }}" style="padding:13px 15px;border-bottom:1px solid #f1ead9;cursor:pointer" style-hover="background:#fdfaf3">
+              <div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:17px;font-weight:600">Noodle Field</span><span style="font-size:10.5px;font-weight:700;letter-spacing:.07em;color:#1a7f37">RECOMMENDS</span><span style="margin-left:auto;font-size:11.5px;color:#8a8071">0.4 mi</span></div>
+              <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13.5px;color:#57503f;margin-top:2px">"…knife-cut noodles are the best thing I ate in Koreatown…"</div>
+              <div style="font-size:11.5px;font-weight:600;margin-top:4px">@noodlemaps <span style="color:#be123c">· 2 must order</span></div>
+            </div>
+            <div style="padding:13px 15px;cursor:pointer" style-hover="background:#fdfaf3">
+              <div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:17px;font-weight:600">The Jade Rabbit</span><span style="font-size:10.5px;font-weight:700;letter-spacing:.07em;color:#1a7f37">RECOMMENDS</span><span style="margin-left:auto;font-size:11.5px;color:#8a8071">6.8 mi</span></div>
+              <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13.5px;color:#57503f;margin-top:2px">"Hand-cut mian, XLB skin thin enough to read through."</div>
+              <div style="font-size:11.5px;font-weight:600;margin-top:4px">@evatran.eats <span style="color:#be123c">· 3 must order</span></div>
+            </div>
+          </div>
+          <div style="font-size:11px;font-weight:700;letter-spacing:.1em;color:#9a3412;margin:18px 2px 8px">1 CREATOR</div>
+          <div onClick="{{ goCreator }}" style="background:#fff;border-radius:14px;padding:12px 15px;display:flex;align-items:center;gap:10px;box-shadow:0 1px 3px rgba(60,40,20,.06);cursor:pointer">
+            <div style="width:34px;height:34px;border-radius:50%;background:#efd7bd;color:#7c4a21;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center">KP</div>
+            <div><div style="font-size:14px;font-weight:600">@noodlemaps</div><div style="font-size:11.5px;color:#6b6357">84 places · Every noodle in K-town, ranked by chew</div></div>
+          </div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ SAVES ══ -->
+      <sc-if value="{{ isSaves }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Saves" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="padding:64px 16px 100px">
+          <div style="display:flex;align-items:center;gap:10px">
+            <div style="font-family:Newsreader,Georgia,serif;font-size:26px;font-weight:600">Your saves</div>
+            <div style="margin-left:auto;display:flex;background:#eae2cf;border-radius:999px;padding:2.5px">
+              <div onClick="{{ savesList }}" style="padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;background:{{ stListBg }};color:{{ stListC }}">List</div>
+              <div onClick="{{ savesMap }}" style="padding:5px 12px;border-radius:999px;font-size:12px;font-weight:600;cursor:pointer;background:{{ stMapBg }};color:{{ stMapC }}">Map</div>
+            </div>
+          </div>
+          <sc-if value="{{ savesIsList }}" hint-placeholder-val="{{ true }}">
+            <div style="display:flex;flex-direction:column;gap:9px;margin-top:14px">
+              <sc-for list="{{ savedRows }}" as="s" hint-placeholder-count="3">
+                <div onClick="{{ s.open }}" style="background:#fff;border-radius:14px;padding:13px 15px;box-shadow:0 1px 3px rgba(60,40,20,.06);cursor:pointer">
+                  <div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:17px;font-weight:600">{{ s.name }}</span><span style="font-size:10.5px;font-weight:700;letter-spacing:.07em;color:{{ s.vc }}">{{ s.vlabel }}</span><span style="margin-left:auto;font-size:11.5px;color:#8a8071">{{ s.hood }}</span></div>
+                  <div style="font-size:11.5px;color:#6b6357;margin-top:4px">Saved from @{{ s.h }}'s video · {{ s.date }}</div>
+                </div>
+              </sc-for>
+            </div>
+          </sc-if>
+          <sc-if value="{{ savesIsMap }}" hint-placeholder-val="{{ false }}">
+            <div style="margin-top:14px;background:#eee5cf;border-radius:16px;height:420px;position:relative;overflow:hidden;background-image:repeating-linear-gradient(0deg,transparent 0,transparent 44px,rgba(255,255,255,.8) 44px,rgba(255,255,255,.8) 47px),repeating-linear-gradient(90deg,transparent 0,transparent 58px,rgba(255,255,255,.8) 58px,rgba(255,255,255,.8) 61px)">
+              <sc-for list="{{ savedPins }}" as="pin" hint-placeholder-count="3">
+                <div style="position:absolute;left:{{ pin.x }}%;top:{{ pin.y }}%;transform:translate(-50%,-50%);width:20px;height:20px;border-radius:50%;background:{{ pin.c }};border:2.5px solid #fff;box-shadow:0 2px 6px rgba(40,25,10,.3)"></div>
+              </sc-for>
+            </div>
+          </sc-if>
+          <div style="margin-top:16px;background:#fff;border:1.5px dashed #d0b9a4;border-radius:14px;padding:14px 15px">
+            <div style="font-size:13.5px;font-weight:700">Save straight from Instagram or TikTok</div>
+            <div style="font-size:12px;color:#6b6357;line-height:1.45;margin-top:3px">Tap Share on any food video, pick NomNom, and the place lands here with its dishes and pin. 15 seconds, once.</div>
+            <div onClick="{{ startSave }}" style="display:inline-block;margin-top:9px;background:#c2410c;color:#fff;border-radius:10px;padding:9px 14px;font-size:12.5px;font-weight:700;cursor:pointer" style-active="background:#9a3412">See how it works</div>
+          </div>
+          <div style="font-size:11px;color:#8a8071;margin-top:12px;text-align:center">Trips grouping and offline saves arrive with the travel tier.</div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ CREATOR PROFILE ══ -->
+      <sc-if value="{{ isCreator }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Creator profile" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="background:{{ theme }};padding:64px 16px 18px;color:#fff">
+          <div onClick="{{ back }}" style="display:inline-flex;align-items:center;gap:5px;background:rgba(255,255,255,.18);border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;margin-bottom:14px"><span style="display:inline-block;width:6px;height:6px;border-left:2px solid #fff;border-bottom:2px solid #fff;transform:rotate(45deg)"></span>Back</div>
+          <div style="display:flex;align-items:center;gap:13px">
+            <div style="width:56px;height:56px;border-radius:50%;background:#efd7bd;color:#7c4a21;font-size:20px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2.5px solid rgba(255,255,255,.7)">KP</div>
+            <div style="flex:1">
+              <div style="font-family:Newsreader,Georgia,serif;font-size:23px;font-weight:600">@noodlemaps</div>
+              <div style="font-size:12.5px;opacity:.85">Kenji Park · Every noodle in K-town, ranked by chew</div>
+              <div style="font-size:12px;opacity:.75;margin-top:2px">84 places · 12 must orders · Los Angeles</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;margin-top:14px">
+            <div onClick="{{ toggleFollowKP }}" style="flex:1;background:{{ followBtnBg }};color:{{ followBtnC }};border-radius:11px;padding:10px 0;text-align:center;font-size:13.5px;font-weight:700;cursor:pointer;min-height:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center">{{ followBtnLabel }}</div>
+            <div onClick="{{ noopToastTikTok }}" style="background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);border-radius:11px;padding:10px 13px;font-size:12.5px;font-weight:600;cursor:pointer;display:flex;align-items:center">TikTok</div>
+            <div onClick="{{ noopToastYouTube }}" style="background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);border-radius:11px;padding:10px 13px;font-size:12.5px;font-weight:600;cursor:pointer;display:flex;align-items:center">YouTube</div>
+            <div onClick="{{ noopToastIG }}" style="background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);border-radius:11px;padding:10px 13px;font-size:12.5px;font-weight:600;cursor:pointer;display:flex;align-items:center">IG</div>
+          </div>
+        </div>
+        <div style="padding:14px 16px 100px">
+          <div style="background:#eee5cf;border-radius:14px;height:130px;position:relative;overflow:hidden;background-image:repeating-linear-gradient(0deg,transparent 0,transparent 30px,rgba(255,255,255,.8) 30px,rgba(255,255,255,.8) 32px),repeating-linear-gradient(90deg,transparent 0,transparent 40px,rgba(255,255,255,.8) 40px,rgba(255,255,255,.8) 42px)">
+            <div style="position:absolute;left:18%;top:30%;width:16px;height:16px;border-radius:50%;background:#1a7f37;border:2px solid #fff"></div>
+            <div style="position:absolute;left:34%;top:55%;width:16px;height:16px;border-radius:50%;background:#1a7f37;border:2px solid #fff"></div>
+            <div style="position:absolute;left:52%;top:28%;width:16px;height:16px;border-radius:50%;background:#9a6700;border:2px solid #fff"></div>
+            <div style="position:absolute;left:64%;top:62%;width:16px;height:16px;border-radius:50%;background:#1a7f37;border:2px solid #fff"></div>
+            <div style="position:absolute;left:80%;top:40%;width:16px;height:16px;border-radius:50%;background:#6d28d9;border:2px solid #fff"></div>
+            <div style="position:absolute;right:10px;bottom:8px;font-size:10px;font-weight:700;letter-spacing:.08em;color:#7a7361">84 PINS</div>
+          </div>
+          <div style="display:flex;gap:7px;margin-top:12px">
+            <div style="background:#211d18;color:#f7f2e9;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600">All 84</div>
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600">Must order 12</div>
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:6px 12px;font-size:12px;font-weight:600">K-town 41</div>
+          </div>
+          <div style="background:#fff;border-radius:14px;margin-top:12px;box-shadow:0 1px 3px rgba(60,40,20,.06);overflow:hidden">
+            <div onClick="{{ openNoodleField }}" style="padding:12px 15px;border-bottom:1px solid #f1ead9;cursor:pointer" style-hover="background:#fdfaf3">
+              <div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:16.5px;font-weight:600">Noodle Field</span><span style="font-size:10px;font-weight:700;letter-spacing:.07em;color:#1a7f37">RECOMMENDS</span><span style="margin-left:auto;font-size:11px;color:#be123c;font-weight:700">2 must</span></div>
+              <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13px;color:#57503f;margin-top:2px">"…best thing I ate in Koreatown this year."</div>
+            </div>
+            <div style="padding:12px 15px;border-bottom:1px solid #f1ead9">
+              <div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:16.5px;font-weight:600">Myeon Haus</span><span style="font-size:10px;font-weight:700;letter-spacing:.07em;color:#1a7f37">RECOMMENDS</span><span style="margin-left:auto;font-size:11px;color:#be123c;font-weight:700">1 must</span></div>
+              <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13px;color:#57503f;margin-top:2px">"The jjamppong here fixed my week."</div>
+            </div>
+            <div style="padding:12px 15px">
+              <div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:16.5px;font-weight:600">Ramen Prophet</span><span style="font-size:10px;font-weight:700;letter-spacing:.07em;color:#6d28d9">TRIED</span></div>
+              <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13px;color:#57503f;margin-top:2px">"Solid bowl. The chashu is doing the heavy lifting."</div>
+            </div>
+          </div>
+          <div style="font-size:11px;color:#8a8071;margin-top:10px;text-align:center">This page is @noodlemaps' one link: nomnom.la/noodlemaps</div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ DASHBOARD + LANDING ══ -->
+      <sc-if value="{{ isDash }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Creator dashboard" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="padding:64px 16px 100px">
+          <sc-if value="{{ isLanding }}" hint-placeholder-val="{{ false }}">
+            <div style="background:#0f766e;color:#fff;border-radius:16px;padding:16px;margin-bottom:14px">
+              <div style="font-size:11px;font-weight:700;letter-spacing:.12em;opacity:.8">VERIFIED · JUST NOW</div>
+              <div style="font-family:Newsreader,Georgia,serif;font-size:23px;font-weight:600;margin-top:4px">Your page is live, Dre.</div>
+              <div style="font-size:12.5px;opacity:.9;margin-top:3px">12 places from your back catalog are mapped and public at nomnom.la/midnightmunchies.</div>
+              <div style="background:#fff;color:#211d18;border-radius:12px;padding:11px 13px;margin-top:12px;display:flex;align-items:center;gap:10px">
+                <div style="width:30px;height:30px;border-radius:50%;background:#e6d8c3;color:#6a5324;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center">DM</div>
+                <div style="flex:1"><div style="font-size:12.5px;font-weight:700">nomnom.la/midnightmunchies</div><div style="font-size:11px;color:#6b6357">Story-sized card, ready to post</div></div>
+              </div>
+              <div style="display:flex;gap:8px;margin-top:10px">
+                <div onClick="{{ noopToastStory }}" style="flex:1;background:#c2410c;color:#fff;border-radius:11px;padding:11px 0;text-align:center;font-size:13px;font-weight:700;cursor:pointer">Post to your story</div>
+                <div onClick="{{ dismissLanding }}" style="padding:11px 16px;border:1.5px solid rgba(255,255,255,.5);border-radius:11px;font-size:13px;font-weight:700;cursor:pointer">Later</div>
+              </div>
+            </div>
+          </sc-if>
+          <div style="display:flex;align-items:center;gap:10px">
+            <div style="font-family:Newsreader,Georgia,serif;font-size:26px;font-weight:600">{{ dashTitle }}</div>
+            <div onClick="{{ goCreator }}" style="margin-left:auto;font-size:12.5px;font-weight:600;color:#c2410c;cursor:pointer">View public page</div>
+          </div>
+          <div style="font-size:12px;color:#6b6357;margin-top:2px">{{ dashSub }}</div>
+          <div style="display:flex;flex-direction:column;gap:10px;margin-top:14px">
+            <sc-for list="{{ stats }}" as="st" hint-placeholder-count="3">
+              <div style="background:#fff;border-radius:16px;padding:14px 16px;box-shadow:0 1px 3px rgba(60,40,20,.06);display:flex;align-items:center;gap:14px">
+                <div style="flex:1">
+                  <div style="font-family:Newsreader,Georgia,serif;font-size:38px;font-weight:600;line-height:1">{{ st.n }}</div>
+                  <div style="font-size:12.5px;font-weight:600;margin-top:5px">{{ st.label }}</div>
+                  <div style="font-size:11px;color:#8a8071">{{ st.sub }}</div>
+                </div>
+                <div style="display:flex;align-items:flex-end;gap:2.5px;height:40px">
+                  <sc-for list="{{ st.bars }}" as="b" hint-placeholder-count="14"><div style="width:5px;border-radius:2px;background:#e3b28f;height:{{ b.h }}px"></div></sc-for>
+                </div>
+              </div>
+            </sc-for>
+          </div>
+          <sc-if value="{{ showQueue }}" hint-placeholder-val="{{ true }}">
+          <div style="display:flex;align-items:center;gap:8px;margin-top:20px">
+            <div style="font-size:11px;font-weight:700;letter-spacing:.1em;color:#9a3412">OFF THE RECORD · {{ queueCount }}</div>
+            <div style="flex:1;height:1px;background:#e5dcc8"></div>
+            <div onClick="{{ publishAll }}" style="font-size:12px;font-weight:700;color:#c2410c;cursor:pointer">Publish all</div>
+          </div>
+          <div style="font-size:11.5px;color:#6b6357;margin-top:4px">Nothing here goes public unless you publish it. Consumers see a lock, never the words.</div>
+          <div style="display:flex;flex-direction:column;gap:9px;margin-top:10px">
+            <sc-for list="{{ queueRows }}" as="q" hint-placeholder-count="3">
+              <div style="background:#fff;border-radius:14px;padding:13px 15px;box-shadow:0 1px 3px rgba(60,40,20,.06)">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <span style="background:{{ q.bg }};color:{{ q.c }};font-size:9.5px;font-weight:700;letter-spacing:.08em;padding:3px 8px;border-radius:999px">{{ q.v }}</span>
+                  <span style="font-size:13px;font-weight:700">{{ q.place }}</span>
+                  <span onClick="{{ q.moment }}" style="margin-left:auto;font-size:11.5px;font-weight:600;color:#c2410c;cursor:pointer">{{ q.t }} in video</span>
+                </div>
+                <div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:14px;color:#3d372e;margin-top:6px">"{{ q.quote }}"</div>
+                <sc-if value="{{ q.pending }}" hint-placeholder-val="{{ true }}">
+                  <div style="display:flex;gap:8px;margin-top:10px">
+                    <div onClick="{{ q.pub }}" style="flex:1;background:#211d18;color:#f7f2e9;border-radius:10px;padding:9px 0;text-align:center;font-size:12.5px;font-weight:700;cursor:pointer">Publish</div>
+                    <div onClick="{{ q.priv }}" style="flex:1;border:1.5px solid #d8cdb8;border-radius:10px;padding:8px 0;text-align:center;font-size:12.5px;font-weight:700;cursor:pointer">Keep private</div>
+                  </div>
+                </sc-if>
+                <sc-if value="{{ q.done }}" hint-placeholder-val="{{ false }}"><div style="margin-top:9px;font-size:12px;font-weight:600;color:{{ q.doneC }}">{{ q.doneLabel }}</div></sc-if>
+              </div>
+            </sc-for>
+          </div>
+          </sc-if>
+          <div style="font-size:11px;font-weight:700;letter-spacing:.1em;color:#9a3412;margin:20px 2px 8px">YOUR PAGE PREVIEW</div>
+          <div onClick="{{ goCreator }}" style="background:{{ theme }};border-radius:14px;padding:13px 15px;color:#fff;cursor:pointer;display:flex;align-items:center;gap:10px">
+            <div style="width:32px;height:32px;border-radius:50%;background:#efd7bd;color:#7c4a21;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center">KP</div>
+            <div style="flex:1"><div style="font-size:13.5px;font-weight:700">nomnom.la/noodlemaps</div><div style="font-size:11px;opacity:.85">84 places · theme: Deep Teal · tap to view</div></div>
+          </div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ UNCLAIMED PAGE ══ -->
+      <sc-if value="{{ isClaim }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Unclaimed page" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="padding:64px 16px 40px">
+          <div style="background:#211d18;color:#f7f2e9;border-radius:16px;padding:16px">
+            <div style="font-size:11px;font-weight:700;letter-spacing:.12em;color:#e8956b">MADE FOR YOU, @MIDNIGHTMUNCHIES</div>
+            <div style="font-family:Newsreader,Georgia,serif;font-size:22px;font-weight:600;line-height:1.25;margin-top:6px">This page was built from your public posts. It is yours to claim, edit, or delete.</div>
+            <div style="font-size:12.5px;opacity:.85;margin-top:6px;line-height:1.5">12 places you reviewed, mapped and linked back to your videos. We sent 214 viewers to your TikTok last month. No claim, no changes: it stays exactly like this.</div>
+            <div onClick="{{ goVerify }}" style="background:#c2410c;color:#fff;border-radius:12px;padding:13px 0;text-align:center;font-size:14.5px;font-weight:700;cursor:pointer;margin-top:13px" style-active="background:#9a3412">Claim your page</div>
+            <div style="text-align:center;font-size:11px;opacity:.6;margin-top:7px">Takes about a minute. Delete is one tap, forever.</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:13px;margin-top:18px">
+            <div style="width:52px;height:52px;border-radius:50%;background:#e6d8c3;color:#6a5324;font-size:18px;font-weight:700;display:flex;align-items:center;justify-content:center">DM</div>
+            <div><div style="font-family:Newsreader,Georgia,serif;font-size:21px;font-weight:600">@midnightmunchies</div><div style="font-size:12px;color:#6b6357">Dre Mitchell · What is open after midnight · 12 places</div></div>
+          </div>
+          <div style="background:#eee5cf;border-radius:14px;height:120px;position:relative;overflow:hidden;margin-top:12px;background-image:repeating-linear-gradient(0deg,transparent 0,transparent 30px,rgba(255,255,255,.8) 30px,rgba(255,255,255,.8) 32px),repeating-linear-gradient(90deg,transparent 0,transparent 40px,rgba(255,255,255,.8) 40px,rgba(255,255,255,.8) 42px)">
+            <div style="position:absolute;left:22%;top:35%;width:15px;height:15px;border-radius:50%;background:#1a7f37;border:2px solid #fff"></div>
+            <div style="position:absolute;left:45%;top:60%;width:15px;height:15px;border-radius:50%;background:#6d28d9;border:2px solid #fff"></div>
+            <div style="position:absolute;left:60%;top:30%;width:15px;height:15px;border-radius:50%;background:#1a7f37;border:2px solid #fff"></div>
+            <div style="position:absolute;left:76%;top:55%;width:15px;height:15px;border-radius:50%;background:#1a7f37;border:2px solid #fff"></div>
+            <div style="position:absolute;right:10px;bottom:8px;font-size:10px;font-weight:700;letter-spacing:.08em;color:#7a7361">YOUR REAL BACK CATALOG</div>
+          </div>
+          <div style="background:#fff;border-radius:14px;margin-top:12px;box-shadow:0 1px 3px rgba(60,40,20,.06);overflow:hidden">
+            <div style="padding:12px 15px;border-bottom:1px solid #f1ead9"><div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:16px;font-weight:600">Bone &amp; Barley</span><span style="font-size:10px;font-weight:700;letter-spacing:.07em;color:#6d28d9">TRIED</span></div><div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13px;color:#57503f;margin-top:2px">"Went for the hype, stayed for the bread basket."</div></div>
+            <div style="padding:12px 15px;border-bottom:1px solid #f1ead9"><div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:16px;font-weight:600">El Trompo Nocturno</span><span style="font-size:10px;font-weight:700;letter-spacing:.07em;color:#1a7f37">RECOMMENDS</span><span style="margin-left:auto;font-size:11px;color:#be123c;font-weight:700">1 must</span></div><div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13px;color:#57503f;margin-top:2px">"2am al pastor that deserves a parade."</div></div>
+            <div style="padding:12px 15px"><div style="display:flex;align-items:baseline;gap:9px"><span style="font-family:Newsreader,Georgia,serif;font-size:16px;font-weight:600">Wonton After Dark</span><span style="font-size:10px;font-weight:700;letter-spacing:.07em;color:#1a7f37">RECOMMENDS</span></div><div style="font-family:Newsreader,Georgia,serif;font-style:italic;font-size:13px;color:#57503f;margin-top:2px">"Open til 3, broth like a hug."</div></div>
+          </div>
+          <div style="font-size:11px;color:#8a8071;margin-top:10px;text-align:center">2 of your takes are off the record. They stay locked until you approve them.</div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ VERIFY ══ -->
+      <sc-if value="{{ isVerify }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Verify" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="padding:70px 18px 40px">
+          <div onClick="{{ goClaim }}" style="display:inline-flex;align-items:center;gap:5px;background:#fff;border-radius:999px;padding:7px 13px;font-size:12.5px;font-weight:600;box-shadow:0 1px 4px rgba(60,40,20,.1);cursor:pointer"><span style="display:inline-block;width:7px;height:7px;border-left:2px solid #211d18;border-bottom:2px solid #211d18;transform:rotate(45deg)"></span>Back</div>
+          <div style="font-family:Newsreader,Georgia,serif;font-size:26px;font-weight:600;margin-top:16px;line-height:1.15">Prove you are @midnightmunchies. Once.</div>
+          <div style="font-size:13px;color:#6b6357;margin-top:6px;line-height:1.5">Put this code anywhere in your Instagram bio, then come back. Remove it right after; we only check once.</div>
+          <div style="background:#fff;border-radius:16px;padding:18px;margin-top:16px;box-shadow:0 1px 3px rgba(60,40,20,.07);text-align:center">
+            <div style="font-family:ui-monospace,Menlo,monospace;font-size:30px;font-weight:700;letter-spacing:.18em;color:#211d18">NOM-4821</div>
+            <div onClick="{{ copyCode }}" style="display:inline-block;margin-top:10px;border:1.5px solid #c2410c;color:{{ copyC }};background:{{ copyBg }};border-radius:10px;padding:8px 16px;font-size:12.5px;font-weight:700;cursor:pointer">{{ copyLabel }}</div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:0;margin-top:16px">
+            <div style="display:flex;gap:10px;align-items:flex-start"><div style="width:20px;height:20px;border-radius:50%;background:#211d18;color:#f7f2e9;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none">1</div><div style="font-size:13px;line-height:1.4;padding-top:1px">Copy the code</div></div>
+            <div style="width:2px;height:12px;background:#d8cdb8;margin-left:9px"></div>
+            <div style="display:flex;gap:10px;align-items:flex-start"><div style="width:20px;height:20px;border-radius:50%;background:#211d18;color:#f7f2e9;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none">2</div><div style="font-size:13px;line-height:1.4;padding-top:1px">Paste it into your IG bio</div></div>
+            <div style="width:2px;height:12px;background:#d8cdb8;margin-left:9px"></div>
+            <div style="display:flex;gap:10px;align-items:flex-start"><div style="width:20px;height:20px;border-radius:50%;background:#211d18;color:#f7f2e9;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none">3</div><div style="font-size:13px;line-height:1.4;padding-top:1px">Tap the button below</div></div>
+          </div>
+          <div onClick="{{ goLanding }}" style="background:#c2410c;color:#fff;border-radius:12px;padding:14px 0;text-align:center;font-size:14.5px;font-weight:700;cursor:pointer;margin-top:18px" style-active="background:#9a3412">I added it, check my bio</div>
+          <div onClick="{{ noopToastDM }}" style="text-align:center;font-size:12.5px;font-weight:600;color:#c2410c;margin-top:12px;cursor:pointer">Or verify by DM handshake instead</div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ ONBOARDING ══ -->
+      <sc-if value="{{ isOnboard }}" hint-placeholder-val="{{ false }}">
+      <div data-screen-label="Onboarding" style="position:absolute;inset:0;background:#f7f2e9;overflow-y:auto">
+        <div style="padding:70px 18px 30px">
+          <div style="font-family:Newsreader,Georgia,serif;font-weight:600;font-size:17px;color:#c2410c">NomNom</div>
+          <div style="font-family:Newsreader,Georgia,serif;font-size:30px;font-weight:600;line-height:1.12;margin-top:8px">Eat where the people you trust actually eat.</div>
+          <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
+            <div style="background:#fff;border:1px solid #d8cdb8;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:600">Los Angeles</div>
+            <div style="font-size:12px;color:#8a8071">change city</div>
+          </div>
+          <div style="font-size:13px;color:#6b6357;margin:16px 0 8px">Follow 3 or more. No account needed to look around.</div>
+          <div style="display:flex;flex-direction:column;gap:8px">
+            <sc-for list="{{ onbCreators }}" as="c" hint-placeholder-count="5">
+              <div onClick="{{ c.toggle }}" style="background:#fff;border:1.5px solid {{ c.bd }};border-radius:14px;padding:11px 13px;display:flex;align-items:center;gap:11px;cursor:pointer">
+                <div style="width:38px;height:38px;border-radius:50%;background:{{ c.bg }};color:{{ c.fg }};font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center">{{ c.i }}</div>
+                <div style="flex:1"><div style="font-size:14px;font-weight:700">@{{ c.h }}</div><div style="font-size:11.5px;color:#6b6357">{{ c.vibe }} · {{ c.pl }} places</div></div>
+                <div style="font-size:12.5px;font-weight:700;color:{{ c.stateC }}">{{ c.stateLabel }}</div>
+              </div>
+            </sc-for>
+          </div>
+          <div onClick="{{ finishOnboard }}" style="background:{{ onbBtnBg }};color:{{ onbBtnC }};border-radius:12px;padding:14px 0;text-align:center;font-size:14.5px;font-weight:700;cursor:pointer;margin-top:14px">{{ onbBtnLabel }}</div>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- ══ MANAGE CREATORS SHEET ══ -->
+      <sc-if value="{{ manageOpen }}" hint-placeholder-val="{{ false }}">
+        <div onClick="{{ closeManage }}" style="position:absolute;inset:0;background:rgba(33,29,24,.45);z-index:30"></div>
+        <div style="position:absolute;left:0;right:0;bottom:0;z-index:31;background:#f7f2e9;border-radius:22px 22px 0 0;padding:14px 16px 34px;box-shadow:0 -8px 30px rgba(40,25,10,.25)">
+          <div style="width:40px;height:4.5px;border-radius:99px;background:#d3c8b2;margin:0 auto 12px"></div>
+          <div style="font-family:Newsreader,Georgia,serif;font-size:20px;font-weight:600">Your creators</div>
+          <div style="font-size:12px;color:#6b6357;margin-top:2px">Follow feeds your map. Ignore hides someone everywhere.</div>
+          <div style="display:flex;flex-direction:column;gap:7px;margin-top:12px">
+            <sc-for list="{{ rosterRows }}" as="r" hint-placeholder-count="5">
+              <div style="background:#fff;border-radius:13px;padding:10px 12px;display:flex;align-items:center;gap:10px">
+                <div style="width:32px;height:32px;border-radius:50%;background:{{ r.bg }};color:{{ r.fg }};font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center">{{ r.i }}</div>
+                <div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:700">@{{ r.h }}</div><div style="font-size:11px;color:#6b6357;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ r.pl }} places · {{ r.must }} must orders</div></div>
+                <div onClick="{{ r.follow }}" style="border-radius:9px;padding:7px 12px;font-size:11.5px;font-weight:700;cursor:pointer;background:{{ r.fBg }};color:{{ r.fC }};border:1.5px solid {{ r.fBd }}">{{ r.fLabel }}</div>
+                <div onClick="{{ r.ignore }}" style="border-radius:9px;padding:7px 12px;font-size:11.5px;font-weight:700;cursor:pointer;background:{{ r.iBg }};color:{{ r.iC }};border:1.5px solid {{ r.iBd }}">{{ r.iLabel }}</div>
+              </div>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- ══ TAB BAR ══ -->
+      <sc-if value="{{ showTabs }}" hint-placeholder-val="{{ true }}">
+        <div style="position:absolute;left:0;right:0;bottom:0;z-index:20;background:rgba(247,242,233,.92);backdrop-filter:blur(10px);border-top:1px solid #e5dcc8;display:flex;padding:9px 8px 26px">
+          <sc-for list="{{ tabs }}" as="t" hint-placeholder-count="4">
+            <div onClick="{{ t.go }}" style="flex:1;text-align:center;cursor:pointer;padding-top:2px;min-height:44px">
+              <div style="width:5px;height:5px;border-radius:50%;background:{{ t.dot }};margin:0 auto 4px"></div>
+              <div style="font-size:11.5px;font-weight:700;color:{{ t.c }};letter-spacing:.02em">{{ t.label }}</div>
+              <sc-if value="{{ t.sub }}" hint-placeholder-val="{{ false }}"><div style="font-size:8.5px;color:#a89f8c;margin-top:1px">{{ t.sub }}</div></sc-if>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+
+      <!-- toast -->
+      <sc-if value="{{ toast }}" hint-placeholder-val="{{ false }}">
+        <div style="position:absolute;left:50%;bottom:96px;transform:translateX(-50%);z-index:40;background:#211d18;color:#f7f2e9;border-radius:999px;padding:9px 16px;font-size:12.5px;font-weight:600;box-shadow:0 4px 16px rgba(0,0,0,.3);white-space:nowrap">{{ toast }}</div>
+      </sc-if>
+
+    </div>
+  </x-import>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;: {&quot;width&quot;: 1380, &quot;height&quot;: 990}, &quot;startScreen&quot;: {&quot;editor&quot;: &quot;enum&quot;, &quot;default&quot;: &quot;home&quot;, &quot;options&quot;: [&quot;home&quot;, &quot;place&quot;, &quot;save&quot;, &quot;creator&quot;, &quot;dashboard&quot;, &quot;claim&quot;, &quot;verify&quot;, &quot;landing&quot;, &quot;onboard&quot;, &quot;search&quot;, &quot;saves&quot;], &quot;tsType&quot;: &quot;string&quot;, &quot;section&quot;: &quot;Demo&quot;}, &quot;creatorTheme&quot;: {&quot;editor&quot;: &quot;color&quot;, &quot;default&quot;: &quot;#0f766e&quot;, &quot;options&quot;: [&quot;#0f766e&quot;, &quot;#6d28d9&quot;, &quot;#be185d&quot;, &quot;#b45309&quot;], &quot;tsType&quot;: &quot;string&quot;, &quot;section&quot;: &quot;Creator page&quot;}, &quot;showRailNotes&quot;: {&quot;editor&quot;: &quot;boolean&quot;, &quot;default&quot;: true, &quot;tsType&quot;: &quot;boolean&quot;, &quot;section&quot;: &quot;Demo&quot;}}">
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { screen: null, stack: [], sheet: 300, dragging: false, followingOnly: true, chip: null, manage: false,
+      following: { 'noodlemaps': true, 'evatran.eats': true, 'lupeeats.la': true },
+      ignored: {}, saved: { sirena: true, jade: true, cafecito: true }, savedPlace: false,
+      saveStep: 0, queue: {}, expandT: false, copied: false, savesTab: 'list', toast: null,
+      onbFollow: { 'noodlemaps': true, 'evatran.eats': true } };
+    this.timers = [];
+    this.creators = [
+      { h: 'noodlemaps', n: 'Kenji Park', i: 'KP', bg: '#efd7bd', fg: '#7c4a21', vibe: 'Every noodle in K-town, ranked by chew', pl: 84, must: 12 },
+      { h: 'evatran.eats', n: 'Eva Tran', i: 'ET', bg: '#dfd8ea', fg: '#4c3a75', vibe: 'SGV dumplings and dessert detours', pl: 112, must: 19 },
+      { h: 'lupeeats.la', n: 'Lupe Reyes', i: 'LR', bg: '#d9e4d4', fg: '#3c5a35', vibe: 'Eastside taco cartography', pl: 96, must: 15 },
+      { h: 'carbcounty', n: 'Marcus Webb', i: 'MW', bg: '#cfe0e4', fg: '#2f5560', vibe: 'BBQ, bread, and long drives', pl: 61, must: 8 },
+      { h: 'midnightmunchies', n: 'Dre Mitchell', i: 'DM', bg: '#e6d8c3', fg: '#6a5324', vibe: 'What is open after midnight', pl: 12, must: 2 }];
+    this.vm = { rec: { label: 'RECOMMENDS', c: '#1a7f37', bg: '#e4f2e7' }, mixed: { label: 'MIXED', c: '#9a6700', bg: '#fbf0da' }, skip: { label: 'SKIP', c: '#b3261c', bg: '#fbe5e2' }, tried: { label: 'TRIED', c: '#6d28d9', bg: '#eee9fb' } };
+    this.places = [
+      { id: 'noodle', name: 'Noodle Field', hood: 'Koreatown', addr: '3465 W 6th St', dist: '0.4 mi', verdict: 'rec', must: 2, quote: 'The knife-cut noodles are the best thing I ate in Koreatown this year.', heroQuote: 'Handmade, chewy, ten dollars. I do not know what else you want from life.', h: 'noodlemaps', tags: ['noodles', 'under15'], agree: 2, x: 30, y: 26, date: 'Feb 8' },
+      { id: 'sirena', name: 'Mariscos La Sirena', hood: 'Boyle Heights', addr: '2210 E 1st St', dist: '1.2 mi', verdict: 'rec', must: 1, quote: 'That smoked marlin taco lives in my head rent free.', heroQuote: 'That smoked marlin taco lives in my head rent free.', h: 'lupeeats.la', tags: ['tacos', 'under15'], x: 78, y: 56, date: 'Mar 12' },
+      { id: 'cafecito', name: 'Cafecito Rico', hood: 'Highland Park', addr: '5104 York Blvd', dist: '2.1 mi', verdict: 'rec', must: 1, quote: 'The guava pastry with a cortado is a perfect ten minute vacation.', heroQuote: 'The guava pastry with a cortado is a perfect ten minute vacation.', h: 'evatran.eats', tags: ['under15'], x: 64, y: 12, date: 'Jan 30' },
+      { id: 'smoke', name: 'Smoke Signal BBQ', hood: 'Echo Park', addr: '1801 Sunset Blvd', dist: '1.6 mi', verdict: 'mixed', must: 0, quote: 'Brisket is real. The ribs depend on the day you catch them.', heroQuote: 'Brisket is real. The ribs depend on the day you catch them.', h: 'carbcounty', tags: [], x: 55, y: 32, date: 'Apr 2' },
+      { id: 'jade', name: 'The Jade Rabbit', hood: 'Sawtelle', addr: '2028 Sawtelle Blvd', dist: '6.8 mi', verdict: 'rec', must: 3, quote: 'XLB skin thin enough to read through. I counted the folds.', heroQuote: 'XLB skin thin enough to read through. I counted the folds.', h: 'evatran.eats', tags: ['noodles'], x: 12, y: 60, date: 'Feb 21' },
+      { id: 'bone', name: 'Bone & Barley', hood: 'DTLA', addr: '541 S Spring St', dist: '0.9 mi', verdict: 'tried', must: 0, quote: 'Went for the hype, stayed for the bread basket.', heroQuote: 'Went for the hype, stayed for the bread basket.', h: 'midnightmunchies', tags: [], x: 60, y: 66, date: 'May 5' }];
+    this.dishData = [
+      { label: 'MUST ORDER', c: '#be123c', bg: '#fce8ee', items: [{ n: 'Knife-cut beef noodle soup', p: '$16.50', q: 'The reason you get on the 10 for this.' }, { n: 'Chili oil wontons', p: '$9', q: 'Dangerously slurpable.' }] },
+      { label: 'WORTH GETTING', c: '#1a7f37', bg: '#e4f2e7', items: [{ n: 'Scallion pancake', p: '$7', q: 'Crackly edges, soft middle.' }] },
+      { label: 'MIXED', c: '#9a6700', bg: '#fbf0da', items: [{ n: 'Fried chicken wings', p: '$12', q: 'Crispy, but the seasoning clocked out early.' }] },
+      { label: 'SKIP', c: '#b3261c', bg: '#fbe5e2', lockNote: '1 take off the record until @kbbqkyle approves it', items: [{ n: 'Kimchi fried rice special', p: '$14', q: 'quote hidden until the creator approves it', locked: true }] }];
+    this.sameVideo = [{ n: 'Porridge & Co', v: 'rec' }, { n: 'Mapo Corner', v: 'rec' }, { n: 'Seoul Slice', v: 'tried' }, { n: 'Daldal Tea', v: 'rec' }, { n: 'Bindaetteok House', v: 'mixed' }, { n: 'Han River Deli', v: 'rec' }, { n: 'Gaja Pocha', v: 'tried' }];
+    this.saveDishes = [{ n: 'Smoked marlin taco', s: 'MUST ORDER', c: '#be123c', bg: '#fce8ee', p: '$4.75' }, { n: 'Camarones borrachos', s: 'WORTH GETTING', c: '#1a7f37', bg: '#e4f2e7', p: '$14' }, { n: 'Ceviche tostada', s: 'WORTH GETTING', c: '#1a7f37', bg: '#e4f2e7', p: '$6.50' }];
+    this.queueData = [
+      { id: 'q1', v: 'SKIP', c: '#b3261c', bg: '#fbe5e2', place: 'Bone & Barley', quote: 'The broth needed another six hours, and I said what I said.', t: '2:14' },
+      { id: 'q2', v: 'MIXED', c: '#9a6700', bg: '#fbf0da', place: 'Ramen Prophet', quote: 'Great chashu, but the noodles went soft before I hit bottom.', t: '5:02' },
+      { id: 'q3', v: 'SKIP', c: '#b3261c', bg: '#fbe5e2', place: 'Golden Spoon Thai', quote: 'I wanted to love it. The pad see ew said no.', t: '1:47' }];
+    this.statData = [
+      { label: 'Clicks out to your videos', n: '1,284', sub: 'past 30 days · we send you traffic', raw: [8, 10, 9, 13, 12, 16, 14, 19, 17, 22, 20, 26, 24, 30] },
+      { label: 'Saves of your places', n: '3,412', sub: 'past 30 days', raw: [12, 14, 13, 16, 18, 17, 21, 20, 24, 23, 27, 26, 30, 33] },
+      { label: 'Followers on NomNom', n: '892', sub: 'past 30 days', raw: [6, 7, 9, 10, 10, 12, 14, 15, 17, 19, 22, 25, 28, 34] }];
+  }
+  componentWillUnmount() { this.clearT(); }
+  clearT() { this.timers.forEach(clearTimeout); this.timers = []; }
+  nav(s, push) {
+    this.clearT();
+    this.setState(st => ({ screen: s, stack: push === false ? st.stack : [...st.stack, st.screen || this.start()], manage: false, expandT: false }));
+  }
+  start() { return this.props.startScreen || 'home'; }
+  cur() { return this.state.screen || this.start(); }
+  say(msg) { this.setState({ toast: msg }); this.clearT(); this.timers.push(setTimeout(() => this.setState({ toast: null }), 1700)); }
+  runSave() {
+    this.clearT(); this.setState({ screen: 'save', saveStep: 0, stack: [...this.state.stack, this.cur()] });
+    [[350, 1], [1050, 2], [1900, 3], [2600, 4], [3400, 5]].forEach(([ms, n]) => this.timers.push(setTimeout(() => this.setState({ saveStep: n }), ms)));
+  }
+  renderVals() {
+    const st = this.state, screen = this.cur(), vm = this.vm;
+    const theme = this.props.creatorTheme ?? '#0f766e';
+    const showNotes = this.props.showRailNotes ?? true;
+    const go = s => () => this.nav(s);
+    const cById = h => this.creators.find(c => c.h === h);
+    const deco = p => { const m = vm[p.verdict], c = cById(p.h); return { ...p, vlabel: m.label, vc: m.c, vbg: m.bg, ai: c.i, abg: c.bg, afg: c.fg, mustLabel: p.must ? p.must + ' MUST ORDER' : null, open: () => { this.setState({ sel: p.id }); this.nav('place'); } }; };
+    const visible = this.places.filter(p => !st.ignored[p.h] && (!st.followingOnly || st.following[p.h]) && (!st.chip || (st.chip === 'must' ? p.must > 0 : p.tags.includes(st.chip))));
+    const cards = visible.map(deco);
+    const pins = visible.map(p => ({ x: p.x, y: p.y, c: vm[p.verdict].c, tag: p.id === 'noodle' ? p.name : null, open: deco(p).open }));
+    const place = deco(this.places.find(p => p.id === (st.sel || 'noodle')));
+    const rail = (label, s, sub) => ({ label, sub: showNotes ? sub : null, go: s === 'save' ? () => this.runSave() : go(s), bg: screen === s ? '#fff' : 'transparent', bd: screen === s ? '#c2410c' : 'transparent' });
+    const railGroups = [
+      { title: 'THE PITCH · FIVE SCREENS', items: [rail('Home · map + sheet', 'home', 'web: sheet becomes left panel'), rail('Place detail', 'place', 'web: widened right pane'), rail('Save moment', 'save', 'web: paste a link instead'), rail('Creator profile', 'creator', 'web: nomnom.la/handle'), rail('Creator dashboard', 'dashboard', 'web: same numbers, wider')] },
+      { title: 'CLAIM FLOW', items: [rail('Unclaimed page', 'claim', 'what outreach links to'), rail('Verify', 'verify', 'code in bio, checked once'), rail('Page live + share', 'landing', 'the activation event')] },
+      { title: 'SUPPORTING', items: [rail('Onboarding', 'onboard', 'city + 3 follows, no account'), rail('Search', 'search', 'web: header omnibox'), rail('Saves', 'saves', 'web: /saves grid')] }];
+    const chipDefs = [{ id: 'must', label: 'Must order' }, { id: 'noodles', label: 'Noodles' }, { id: 'tacos', label: 'Tacos' }, { id: 'under15', label: 'Under $15' }];
+    const chips = chipDefs.map(c => { const on = st.chip === c.id; return { label: c.label, bd: on ? '#c2410c' : '#d8cdb8', bg: on ? '#c2410c' : '#fff', c: on ? '#fff' : '#211d18', tap: () => this.setState({ chip: on ? null : c.id }) }; });
+    const seg = on => ({ bg: on ? '#fff' : 'transparent', c: on ? '#211d18' : '#7a7361', sh: on ? '0 1px 3px rgba(60,40,20,.15)' : 'none' });
+    const fSeg = seg(st.followingOnly), aSeg = seg(!st.followingOnly);
+    const sv = n => st.saveStep >= n;
+    const dishGroups = this.dishData.map(g => ({ ...g, items: g.items.map(d => ({ ...d, blur: d.locked ? 'blur(4px)' : 'none' })) }));
+    const queueRows = this.queueData.map(q => { const s = st.queue[q.id]; return { ...q, pending: !s, done: !!s, doneLabel: s === 'pub' ? 'Published to your page' : 'Kept private, consumers see a lock', doneC: s === 'pub' ? '#211d18' : '#6b6357', pub: () => { this.setState({ queue: { ...st.queue, [q.id]: 'pub' } }); }, priv: () => { this.setState({ queue: { ...st.queue, [q.id]: 'priv' } }); }, moment: () => this.say('Opens your video at ' + q.t + ' on TikTok') }; });
+    const pending = this.queueData.filter(q => !st.queue[q.id]).length;
+    const stats = this.statData.map(s => ({ ...s, bars: s.raw.map(v => ({ h: Math.round(v * 1.15) })) }));
+    const savedRows = this.places.filter(p => st.saved[p.id]).map(p => ({ ...deco(p), open: deco(p).open }));
+    const savedPins = savedRows.map(p => ({ x: p.x, y: p.y, c: vm[p.verdict].c }));
+    const tabDefs = [{ label: 'Home', s: 'home' }, { label: 'Search', s: 'search' }, { label: 'Saves', s: 'saves' }, { label: 'Your page', s: 'dashboard', sub: 'creators' }];
+    const activeTab = screen === 'landing' ? 'dashboard' : screen;
+    const tabs = tabDefs.map(t => ({ label: t.label, sub: t.sub, go: go(t.s), c: activeTab === t.s ? '#c2410c' : '#7a7361', dot: activeTab === t.s ? '#c2410c' : 'transparent' }));
+    const onbCount = Object.values(st.onbFollow).filter(Boolean).length;
+    const onbCreators = this.creators.map(c => { const on = st.onbFollow[c.h]; return { ...c, bd: on ? '#c2410c' : '#e8e0d0', stateLabel: on ? 'Following' : 'Follow', stateC: on ? '#211d18' : '#c2410c', toggle: () => this.setState({ onbFollow: { ...st.onbFollow, [c.h]: !on } }) }; });
+    const rosterRows = this.creators.map(c => { const f = st.following[c.h], ig = st.ignored[c.h]; return { ...c, fLabel: f ? 'Following' : 'Follow', fBg: f ? '#211d18' : '#fff', fC: f ? '#f7f2e9' : '#211d18', fBd: f ? '#211d18' : '#d8cdb8', follow: () => this.setState({ following: { ...st.following, [c.h]: !f }, ignored: { ...st.ignored, [c.h]: false } }), iLabel: ig ? 'Ignored' : 'Ignore', iBg: ig ? '#fbe5e2' : '#fff', iC: ig ? '#b3261c' : '#7a7361', iBd: ig ? '#b3261c' : '#e8e0d0', ignore: () => this.setState({ ignored: { ...st.ignored, [c.h]: !ig }, following: { ...st.following, [c.h]: false } }) }; });
+    const isLanding = screen === 'landing';
+    const followingKP = st.following['noodlemaps'];
+    return {
+      railGroups, theme,
+      isHome: screen === 'home', isPlace: screen === 'place', isSave: screen === 'save', isSearch: screen === 'search', isSaves: screen === 'saves', isCreator: screen === 'creator', isDash: screen === 'dashboard' || isLanding, isClaim: screen === 'claim', isVerify: screen === 'verify', isOnboard: screen === 'onboard', isLanding,
+      showTabs: ['home', 'search', 'saves', 'dashboard', 'landing'].includes(screen) && !st.manage,
+      manageOpen: st.manage, openManage: () => this.setState({ manage: true }), closeManage: () => this.setState({ manage: false }),
+      back: () => { const stk = [...st.stack]; const prev = stk.pop() || 'home'; this.clearT(); this.setState({ screen: prev, stack: stk }); },
+      goSearch: go('search'), goSaves: go('saves'), goCreator: go('creator'), goClaim: go('claim'), goVerify: go('verify'), goLanding: go('landing'),
+      dismissLanding: go('dashboard'), openNoodleField: () => { this.setState({ sel: 'noodle' }); this.nav('place'); },
+      openSavedPlace: () => { this.setState({ sel: 'sirena', saved: { ...st.saved, sirena: true } }); this.nav('place'); },
+      startSave: () => this.runSave(), replaySave: () => this.runSave(),
+      sheetY: 'translateY(' + st.sheet + 'px)', sheetTrans: st.dragging ? 'none' : 'transform .35s cubic-bezier(.2,.8,.2,1)',
+      sheetDown: e => { e.currentTarget.setPointerCapture && e.currentTarget.setPointerCapture(e.pointerId); this.drag = { y: e.clientY, s: st.sheet }; this.setState({ dragging: true }); },
+      sheetMove: e => { if (!st.dragging || !this.drag) return; this.setState({ sheet: Math.max(0, Math.min(560, this.drag.s + (e.clientY - this.drag.y))) }); },
+      sheetUp: () => { if (!st.dragging) return; const p = [0, 300, 560].reduce((a, b) => Math.abs(b - st.sheet) < Math.abs(a - st.sheet) ? b : a); this.setState({ dragging: false, sheet: p }); },
+      segFollowBg: fSeg.bg, segFollowC: fSeg.c, segFollowSh: fSeg.sh, segAllBg: aSeg.bg, segAllC: aSeg.c, segAllSh: aSeg.sh,
+      setFollowing: () => this.setState({ followingOnly: true }), setEveryone: () => this.setState({ followingOnly: false }),
+      chips, cards, pins, resultCount: cards.length, place, dishGroups, sameVideo: this.sameVideo.map(s => ({ ...s, c: vm[s.v].c })),
+      saveBtnLabel: st.savedPlace || st.saved[place.id] ? 'Saved' : 'Save', saveBtnBg: st.savedPlace || st.saved[place.id] ? '#c2410c' : '#fff', saveBtnC: st.savedPlace || st.saved[place.id] ? '#fff' : '#c2410c',
+      toggleSave: () => { const on = st.saved[place.id]; this.setState({ saved: { ...st.saved, [place.id]: !on } }); this.say(on ? 'Removed from your map' : 'Saved to your map'); },
+      toggleTranscript: () => this.setState({ expandT: !st.expandT }), showTranscript: st.expandT, transcriptLabel: st.expandT ? 'Less from the video' : 'More from the video',
+      noopToastVideo: () => this.say('Opens the original video on TikTok'), noopToastDirections: () => this.say('Hands off to Apple or Google Maps'), noopToastTikTok: () => this.say('Opens TikTok'), noopToastYouTube: () => this.say('Opens YouTube'), noopToastIG: () => this.say('Opens Instagram'), noopToastDM: () => this.say('Starts an IG DM with @nomnom'), noopToastStory: () => this.say('Opens IG story composer, card attached'),
+      saveHeadline: st.saveStep < 5 ? 'READING THE VIDEO' : 'ALL YOURS', saveSpinning: st.saveStep < 5,
+      s1o: sv(1) ? 1 : 0, s1t: sv(1) ? 'translateY(0)' : 'translateY(14px)', s2o: sv(2) ? 1 : 0, s2t: sv(2) ? 'translateY(0)' : 'translateY(14px)',
+      s3o: sv(3) ? 1 : 0, s3t: sv(3) ? 'translateY(0)' : 'translateY(14px)', s4o: sv(4) ? 1 : 0, s4t: sv(4) ? 'translateY(0)' : 'translateY(14px)',
+      s5o: sv(5) ? 1 : 0, pinTop: sv(4) ? '42%' : '-30%', saveDishes: this.saveDishes,
+      savesIsList: st.savesTab === 'list', savesIsMap: st.savesTab === 'map', savesList: () => this.setState({ savesTab: 'list' }), savesMap: () => this.setState({ savesTab: 'map' }),
+      stListBg: st.savesTab === 'list' ? '#fff' : 'transparent', stListC: st.savesTab === 'list' ? '#211d18' : '#7a7361', stMapBg: st.savesTab === 'map' ? '#fff' : 'transparent', stMapC: st.savesTab === 'map' ? '#211d18' : '#7a7361',
+      savedRows, savedPins,
+      followBtnLabel: followingKP ? 'Following' : 'Follow', followBtnBg: followingKP ? 'rgba(255,255,255,.92)' : '#211d18', followBtnC: followingKP ? theme : '#fff',
+      toggleFollowKP: () => { this.setState({ following: { ...st.following, noodlemaps: !followingKP } }); this.say(followingKP ? 'Unfollowed @noodlemaps' : 'Following @noodlemaps'); },
+      dashTitle: isLanding ? 'Your page' : 'Your page', dashSub: isLanding ? '@midnightmunchies · first numbers arrive this week' : '@noodlemaps · verified',
+      stats, showQueue: !isLanding, queueCount: pending + ' WAITING', queueRows, publishAll: () => { const q = {}; this.queueData.forEach(x => q[x.id] = st.queue[x.id] || 'pub'); this.setState({ queue: q }); this.say('3 takes published'); },
+      copyLabel: st.copied ? 'Copied' : 'Copy code', copyBg: st.copied ? '#c2410c' : '#fff', copyC: st.copied ? '#fff' : '#c2410c', copyCode: () => { this.setState({ copied: true }); try { navigator.clipboard.writeText('NOM-4821'); } catch (e) { } },
+      onbCreators, onbBtnLabel: onbCount >= 3 ? 'Start exploring' : 'Follow ' + (3 - onbCount) + ' more to start', onbBtnBg: onbCount >= 3 ? '#c2410c' : '#e5dcc8', onbBtnC: onbCount >= 3 ? '#fff' : '#8a8071',
+      finishOnboard: () => { if (onbCount >= 3) { const f = { ...st.following }; Object.keys(st.onbFollow).forEach(h => { if (st.onbFollow[h]) f[h] = true; }); this.setState({ following: f }); this.nav('home'); } },
+      rosterRows, tabs, toast: st.toast
+    };
+  }
+}
+</script>
+</body>
+</html>

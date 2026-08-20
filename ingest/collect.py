@@ -1,0 +1,205 @@
+"""Collect every reel URL from a creator's profile: `ingest collect <handle>`.
+
+yt-dlp can't enumerate an Instagram profile (its profile extractor is broken
+upstream), so this drives a real, visible Chromium through the same
+scroll-and-collect a human does on the /reels/ tab. Instagram virtualizes
+the grid — tiles scrolled off-screen leave the DOM — so URLs are accumulated
+during the scroll, not grabbed once at the end.
+
+Logging in inside this browser is often the hard part (2FA codes that never
+arrive), so by default the session is borrowed from a browser you're already
+logged into: yt-dlp reads that cookie store — the same mechanism fetching
+uses — and the cookies are injected into the Playwright context. Falls back
+to whatever session .pw-profile/ holds (gitignored, like cookies), so a
+manual one-time login in the window still works if cookie import can't.
+
+URLs print to stdout, progress to stderr, so `ingest collect somehandle
+>> urls.txt` composes cleanly.
+"""
+
+import os
+import random
+import re
+import sys
+from pathlib import Path
+
+PROFILE_DIR = Path(".pw-profile")
+
+# Match on the href shape anywhere on the page rather than on Instagram's
+# container structure — scoping this to <main> looked reasonable and was
+# already wrong once.
+POST_LINKS = 'a[href*="/reel/"], a[href*="/p/"]'
+
+# Profile grids link as /<handle>/reel/<code>/, not /reel/<code>/, so pull the
+# shortcode out of whatever path shape Instagram used and rebuild a canonical
+# URL. Dedup keys on the shortcode too — the same reel reached by two path
+# forms is one reel.
+SHORTCODE_RE = re.compile(r"/(?:reel|reels|p)/([A-Za-z0-9_-]+)")
+
+# Give up after this many consecutive scroll rounds with no new URLs. Each
+# idle round also backs off (1s, 2s, 3s...), so this is ~40s of patience
+# rather than ~10s: Instagram can be slow to serve the next page, and a
+# short fuse silently truncates a catalog and reports it as complete.
+IDLE_ROUNDS = 8
+
+
+def browser_cookies(browser: str) -> list[dict]:
+    """Instagram cookies from a local browser, in Playwright's format.
+
+    Reuses yt-dlp's cookie extraction rather than reimplementing Safari's
+    binarycookies format and Chrome's keychain decryption. On macOS this
+    needs Full Disk Access for the *terminal running it* — Safari's cookie
+    store is protected, and permissions apply per-application.
+    """
+    from yt_dlp.cookies import extract_cookies_from_browser
+
+    jar = extract_cookies_from_browser(browser)
+    out = []
+    for c in jar:
+        if "instagram.com" not in c.domain:
+            continue
+        out.append({
+            "name": c.name,
+            "value": c.value,
+            "domain": c.domain,
+            "path": c.path,
+            # Playwright wants -1 for session cookies, not None
+            "expires": c.expires or -1,
+            "httpOnly": bool(c.has_nonstandard_attr("HttpOnly")),
+            "secure": bool(c.secure),
+            "sameSite": "Lax",
+        })
+    return out
+
+
+def diagnose(page) -> str:
+    """Why didn't the grid appear? These failures look identical from a
+    selector timeout and need completely different fixes."""
+    if "/challenge" in page.url:
+        return ("Instagram interrupted with a security checkpoint. Open "
+                "instagram.com in your normal browser and clear it there — "
+                "do not retry this until you have.")
+    if "/accounts/login" in page.url or page.locator('input[name="username"]').count():
+        return ("Instagram served its login page — the session didn't carry. "
+                f"(url: {page.url})")
+    if page.locator("text=/Sorry, this page/i").count():
+        return f"Instagram says this page isn't available (url: {page.url})"
+    # Show real hrefs rather than guessing at the shape they changed to.
+    sample = page.eval_on_selector_all(
+        'a[href*="reel"], a[href*="/p/"]',
+        "els => els.slice(0, 3).map(e => e.getAttribute('href'))")
+    if sample:
+        return (f"the page has post-ish links that {POST_LINKS} doesn't match "
+                f"— sample hrefs: {sample}")
+    return (f"the page loaded with no post links at all (url: {page.url}) — "
+            "private account, no reels posted, or Instagram changed its "
+            f"layout again (selector: {POST_LINKS})")
+
+
+def scroll_profile(page, handle: str, limit: int | None, wait: int) -> list[str]:
+    """Scroll one creator's reels tab, return canonical URLs newest-first."""
+    urls: list[str] = []  # discovery order == grid order == newest first
+    seen: set[str] = set()
+    print(f"@{handle}: opening (up to {wait}s)", file=sys.stderr)
+    page.goto(f"https://www.instagram.com/{handle}/reels/")
+    try:
+        page.wait_for_selector(POST_LINKS, timeout=wait * 1000)
+    except Exception:
+        why = diagnose(page)
+        shot = Path(f"collect-debug-{handle}.png")
+        page.screenshot(path=str(shot))
+        raise RuntimeError(f"{why}  (screenshot: {shot})") from None
+
+    # Put the cursor over the grid before scrolling: mouse.wheel dispatches
+    # wherever the pointer happens to be, and it starts at (0, 0) — over the
+    # left nav, not the content.
+    box = page.viewport_size or {"width": 1280, "height": 720}
+    page.mouse.move(box["width"] / 2, box["height"] / 2)
+
+    idle = 0
+    while idle < IDLE_ROUNDS and (limit is None or len(seen) < limit):
+        hrefs = page.eval_on_selector_all(
+            POST_LINKS, "els => els.map(e => e.getAttribute('href'))")
+        before = len(seen)
+        for href in hrefs:
+            m = SHORTCODE_RE.search(href or "")
+            if m and m.group(1) not in seen:
+                seen.add(m.group(1))
+                urls.append(f"https://www.instagram.com/reel/{m.group(1)}/")
+        if len(seen) == before:
+            idle += 1
+            # Nothing new: Instagram is probably still fetching the next
+            # page. Back off progressively instead of spinning — this is
+            # the difference between a slow profile and an exhausted one.
+            page.wait_for_timeout(1000 * idle)
+        else:
+            idle = 0
+        print(f"\r@{handle}: {len(seen)} urls", end="", file=sys.stderr)
+        # Human-ish scrolling: variable distance, variable pause. Keep the
+        # step to ~2-3 grid rows (a reel tile runs ~570px tall) — the grid
+        # is virtualized, so a longer jump can scroll past rows that were
+        # never in the DOM at sample time, losing them silently.
+        page.mouse.wheel(0, random.uniform(1200, 1900))
+        page.wait_for_timeout(random.uniform(1200, 2500))
+
+    # Say which way the loop ended: hitting the cap means there is more to
+    # get with a bigger --limit; going idle means either the catalog ran out
+    # or the profile is slower than IDLE_ROUNDS allows for.
+    hit_limit = limit is not None and len(seen) >= limit
+    why = "reached --limit" if hit_limit else f"no new posts after {IDLE_ROUNDS} tries"
+    print(f"\r@{handle}: {len(seen)} urls ({why})", file=sys.stderr)
+    return urls[:limit] if limit else urls
+
+
+def collect(handles: list[str], limit: int | None = None,
+            browser: str | None = None) -> tuple[dict, dict]:
+    """Collect reel URLs for each handle. Returns ({handle: urls}, {handle: error}).
+
+    All handles share one browser session — relaunching per creator would be
+    both slower and a stranger pattern to watch from the outside. One bad
+    handle (typo, private, deleted) is recorded and skipped, never fatal:
+    the same reason `batch` swallows per-URL failures.
+    """
+    from playwright.sync_api import sync_playwright  # lazy: heavy import
+
+    results: dict[str, list[str]] = {}
+    errors: dict[str, str] = {}
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(str(PROFILE_DIR), headless=False)
+        borrowed = 0
+        if browser:
+            try:
+                cookies = browser_cookies(browser)
+                ctx.add_cookies(cookies)
+                borrowed = len(cookies)
+                print(f"borrowed {borrowed} Instagram cookies from {browser}",
+                      file=sys.stderr)
+            except Exception as e:
+                # Not fatal: .pw-profile/ may already hold a good session from
+                # an earlier manual login, so let the page load decide.
+                print(f"could not read {browser} cookies ({e}); "
+                      "falling back to the browser window's own session",
+                      file=sys.stderr)
+        page = ctx.pages[0] if ctx.pages else ctx.new_page()
+        # A borrowed session only needs the page to load; without one you have
+        # to log in by hand in the window, which takes as long as it takes.
+        wait = 30 if borrowed else 180
+        for i, handle in enumerate(handles):
+            if i:
+                # Breather between creators, deliberately not zero. Widen via
+                # COLLECT_PAUSE_MIN/MAX in .env if Instagram starts pushing
+                # back — walking whole catalogs back to back is a heavy
+                # pattern, heavier than fetching individual reels.
+                lo = float(os.environ.get("COLLECT_PAUSE_MIN", "2"))
+                hi = float(os.environ.get("COLLECT_PAUSE_MAX", "8"))
+                pause = random.uniform(lo, hi)
+                print(f"pausing {pause:.0f}s before the next creator",
+                      file=sys.stderr)
+                page.wait_for_timeout(pause * 1000)
+            try:
+                results[handle] = scroll_profile(page, handle, limit, wait)
+            except Exception as e:
+                errors[handle] = str(e)
+                print(f"@{handle}: FAILED — {e}", file=sys.stderr)
+        ctx.close()
+    return results, errors
