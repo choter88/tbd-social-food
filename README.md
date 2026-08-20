@@ -230,6 +230,53 @@ Things to know:
   a paraphrased quote drops its row, a stance above `mentioned` with no
   surviving evidence demotes to `mentioned`.
 
+## Moving to another machine
+
+The code travels through git; the data does not (`media/`, `reels.db`, and
+`models/` are all gitignored, for good reasons — size and privacy).
+
+Fetching must run from a residential connection with a logged-in Instagram
+session. Datacenter IPs get challenged almost immediately, so this pipeline
+belongs on a machine at home, not in the cloud. Serving the data later is a
+different story.
+
+On the new machine:
+
+```bash
+git clone https://github.com/choter88/tbd-social-food.git
+cd tbd-social-food
+```
+
+Then work through [Setup](#setup) above (brew installs, whisper model, venv,
+`.env`). `.env` is gitignored, so retype the API key by hand — do not pipe it
+between machines where it lands in shell history.
+
+Then copy the data over from the old machine (adjust the hostname):
+
+```bash
+rsync -avh --progress ~/Documents/projects/tbd-social-food/media/ mini.local:~/tbd-social-food/media/
+rsync -avh --progress ~/Documents/projects/tbd-social-food/reels.db mini.local:~/tbd-social-food/
+```
+
+`media/` is tens of GB and grows ~29 MB per reel — check free space first.
+Strictly it is optional, but without the videos `reextract` cannot re-sample
+frames and any future re-transcription would need re-downloading, so bring
+it if there is room. Skip `.pw-profile/`; log in fresh instead.
+
+Finally, two things that are per-machine and do not transfer:
+
+- **Log in to Instagram in Safari** (or whatever `COOKIES_BROWSER` names).
+  Cookies live in that browser's store, not in this repo.
+- **Grant Full Disk Access to Terminal** in System Settings → Privacy &
+  Security, so yt-dlp can read Safari's cookie store. Permissions apply only
+  to newly launched processes, so restart Terminal afterwards.
+
+Verify with a single reel before starting a long batch:
+
+```bash
+ingest url "https://www.instagram.com/reel/SOMECODE/"
+```
+
 ## Development
 
 ```bash
