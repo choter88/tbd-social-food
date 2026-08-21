@@ -18,8 +18,8 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 # Nobody is waiting on a scheduled run, so pace it far more politely than an
 # interactive one. python-dotenv does not override real env vars, so these
 # win over .env. Override by exporting before calling this script.
-export BATCH_SLEEP_MIN="${BATCH_SLEEP_MIN:-20}"
-export BATCH_SLEEP_MAX="${BATCH_SLEEP_MAX:-45}"
+export BATCH_SLEEP_MIN="${BATCH_SLEEP_MIN:-8}"
+export BATCH_SLEEP_MAX="${BATCH_SLEEP_MAX:-12}"
 export COLLECT_PAUSE_MIN="${COLLECT_PAUSE_MIN:-30}"
 export COLLECT_PAUSE_MAX="${COLLECT_PAUSE_MAX:-90}"
 export PYTHONUNBUFFERED=1
