@@ -446,8 +446,17 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
             plan.append((h, collect.FIRST_RUN_LIMIT))
             fresh.add(h)
         else:
-            # Unbounded: the catch-up check ends the scroll, not a count.
-            plan.append((h, None))
+            # Bounded, not unbounded: catch-up is expected to end the
+            # scroll well before this, but it depends on this creator's
+            # collected reels having actually made it into `posts` (i.e. a
+            # prior batch run reached them). If an earlier run collected
+            # URLs for a creator but was interrupted before fetching them
+            # (this happened: a cookie-permission failure killed a run
+            # mid-batch), nothing looks "known" and catch-up never fires --
+            # without a ceiling here that scrolls an entire catalog with no
+            # limit at all. FIRST_RUN_LIMIT as a safety net costs nothing in
+            # the normal case, where catch-up ends things almost immediately.
+            plan.append((h, collect.FIRST_RUN_LIMIT))
     for h, lim in plan:
         kind = ("first run" if h in fresh else
                 "explicit limit" if limit is not None else "incremental")
