@@ -24,12 +24,6 @@ export COLLECT_PAUSE_MIN="${COLLECT_PAUSE_MIN:-30}"
 export COLLECT_PAUSE_MAX="${COLLECT_PAUSE_MAX:-90}"
 export PYTHONUNBUFFERED=1
 
-# How many recent reels to look at per creator per run. Small is fine for a
-# recurring job: new reels appear at the top of a profile, and anything
-# already ingested is skipped by shortcode. Raise it (or run `ingest collect
-# <handle> --limit 200` once by hand) when adding a creator from scratch.
-LIMIT="${COLLECT_LIMIT:-50}"
-
 echo "=== $(date '+%F %T') starting ==="
 
 # Pick up creators.txt changes pushed from another machine. Non-fatal: a
@@ -38,8 +32,10 @@ git pull --quiet --ff-only 2>&1 || echo "git pull failed — using local creator
 
 source .venv/bin/activate || { echo "no .venv — see README setup"; exit 1; }
 
-echo "--- collecting (limit $LIMIT/creator) ---"
-ingest collect --from creators.txt --limit "$LIMIT" >> urls.txt
+# No --limit: collect decides per creator — newest 200 for one never
+# harvested, otherwise scroll only until it reaches reels already ingested.
+echo "--- collecting ---"
+ingest collect --from creators.txt >> urls.txt
 
 echo "--- processing ---"
 ingest batch urls.txt

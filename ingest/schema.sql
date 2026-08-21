@@ -35,7 +35,10 @@
 --     reviews, but creators also post chain fast-food takes, grocery
 --     hauls, and at-home recipes, and those were being extracted as if
 --     they were restaurant reviews. Additive (ALTER TABLE).
-PRAGMA user_version = 8;
+-- v9: added creators — per-handle collection state, so a repeat visit can
+--     scroll only until it reaches reels already ingested instead of
+--     re-walking the whole profile. Additive (CREATE TABLE).
+PRAGMA user_version = 9;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -110,4 +113,17 @@ CREATE TABLE IF NOT EXISTS items (
     named           INTEGER, -- 1 = they said/showed the item's actual name (vs "this", "the sandwich")
     actionable      INTEGER, -- 1 = a reader could order this without watching the video
     condition       TEXT     -- praise qualifier ("for the price", "if you like spice"), or NULL
+);
+
+-- One row per creator we collect from: what we know about their profile
+-- between runs. A handle absent here has never been harvested, which is what
+-- makes the first pass deep (newest N) and later passes incremental (stop on
+-- reaching reels we already have).
+CREATE TABLE IF NOT EXISTS creators (
+    handle           TEXT PRIMARY KEY,
+    first_seen_at    TEXT,
+    last_run_at      TEXT,
+    latest_shortcode TEXT,     -- newest reel seen on the last run: the watermark
+    last_run_found   INTEGER,  -- new URLs that run produced
+    total_found      INTEGER   -- new URLs across all runs
 );

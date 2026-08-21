@@ -137,9 +137,27 @@ ingest export-json --types restaurant_review > demo.json
 # profiles). Opens a real browser window and scrolls each reels tab like a
 # human would, borrowing your Instagram login from COOKIES_BROWSER's cookie
 # store so there's nothing to log into. One creator, several, or a file:
-ingest collect somehandle --limit 100 >> urls.txt
-ingest collect handle1 handle2 handle3 --limit 100 >> urls.txt
-ingest collect --from creators.txt --limit 100 >> urls.txt
+ingest collect somehandle >> urls.txt
+ingest collect handle1 handle2 handle3 >> urls.txt
+ingest collect --from creators.txt >> urls.txt
+
+# how deep it scrolls is decided per creator, so no --limit is needed:
+#   never harvested -> the newest 200 reels
+#   harvested before -> stops as soon as it reaches reels already ingested
+# --limit forces a fixed count and overrides both.
+ingest collect somehandle --limit 500 >> urls.txt
+```
+
+The per-creator state lives in the `creators` table (`handle`,
+`latest_shortcode` watermark, run counts). A profile grid is newest-first,
+so a repeat visit only has to scroll until it runs into reels already in the
+database — usually seconds, not minutes. It waits for a *run* of known reels
+rather than a single one, because Instagram lets creators pin up to three
+posts to the top of their grid and a pinned old reel would otherwise end the
+scroll immediately.
+
+```bash
+sqlite3 -header -column reels.db "SELECT handle, last_run_at, last_run_found, total_found FROM creators ORDER BY last_run_at DESC LIMIT 10"
 ```
 
 Output is annotated with `# @handle` comment lines, which `batch` skips, so

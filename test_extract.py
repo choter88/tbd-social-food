@@ -3,6 +3,7 @@
 Run with: python test_extract.py  (no API keys or network needed)
 """
 
+from ingest.collect import KNOWN_RUN_TO_STOP
 from ingest.extract import normalize
 from ingest.fetch import frame_times, parse_shortcode
 from ingest.transcribe import is_low_content
@@ -94,6 +95,31 @@ def main() -> None:
     assert is_low_content("   la la la  ")
     assert not is_low_content(
         "This tonkotsu ramen at the new spot downtown is genuinely incredible, 9/10.")
+
+    # incremental collection: a run of already-known reels ends the scroll,
+    # but pinned posts (Instagram allows 3 at the top of a grid) must not.
+    def walk(grid, known):
+        run, out = 0, []
+        for code in grid:
+            if code in known:
+                run += 1
+                if run >= KNOWN_RUN_TO_STOP:
+                    return out, True
+            else:
+                run, _ = 0, out.append(code)
+        return out, False
+
+    seen = {f"S{i}" for i in range(20)} | {"PIN1", "PIN2", "PIN3"}
+    got, stopped = walk(["PIN1", "PIN2", "PIN3", "NEW1", "NEW2"]
+                        + [f"S{i}" for i in range(KNOWN_RUN_TO_STOP)], seen)
+    assert got == ["NEW1", "NEW2"], got   # pinned posts didn't end it early
+    assert stopped                        # but the known backlog did
+    # a creator with nothing new yields nothing and still stops
+    got, stopped = walk([f"S{i}" for i in range(KNOWN_RUN_TO_STOP)], seen)
+    assert got == [] and stopped
+    # an all-new profile is never cut short
+    got, stopped = walk([f"N{i}" for i in range(30)], seen)
+    assert len(got) == 30 and not stopped
 
     print("all checks passed")
 

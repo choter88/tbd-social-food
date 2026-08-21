@@ -16,6 +16,26 @@ POST_COLUMNS = (
 )
 
 
+# Reconstruct per-creator collection state from the posts we already have.
+# The watermark is the newest reel by upload date, which is what a fresh
+# collection run would have recorded.
+BACKFILL_CREATORS = """
+INSERT OR IGNORE INTO creators
+  (handle, first_seen_at, last_run_at, latest_shortcode, last_run_found, total_found)
+SELECT p.reviewer_handle,
+       MIN(p.fetched_at),
+       MAX(p.fetched_at),
+       (SELECT p2.shortcode FROM posts p2
+         WHERE p2.reviewer_handle = p.reviewer_handle
+         ORDER BY p2.upload_date DESC, p2.id DESC LIMIT 1),
+       0,
+       COUNT(*)
+  FROM posts p
+ WHERE p.reviewer_handle IS NOT NULL AND p.reviewer_handle != ''
+ GROUP BY p.reviewer_handle
+"""
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(os.environ.get("REELS_DB", "reels.db"))
     conn.row_factory = sqlite3.Row
@@ -44,6 +64,14 @@ def connect() -> sqlite3.Connection:
         # they just predate the new fields. Re-extracting a post fills them.
         conn.execute("ALTER TABLE extractions ADD COLUMN content_type TEXT")
         conn.executescript(SCHEMA.read_text())
+    elif version == 8:
+        # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
+        conn.executescript(SCHEMA.read_text())
+        # Seed it from posts already ingested, so creators harvested before
+        # this table existed are treated as known (incremental) rather than
+        # brand new (deep re-scrape of 200 reels each).
+        conn.execute(BACKFILL_CREATORS)
+        conn.commit()
     return conn
 
 
@@ -122,3 +150,38 @@ def insert_extraction(conn: sqlite3.Connection, post_id: int, model: str,
             )
     conn.commit()
     return extraction_id
+
+
+def known_shortcodes(conn: sqlite3.Connection) -> set[str]:
+    """Every shortcode already in the database, ingested or failed.
+
+    Collection stops when it reaches these: a profile is newest-first, so
+    running into reels we already have means we have caught up.
+    """
+    return {r[0] for r in conn.execute("SELECT shortcode FROM posts")}
+
+
+def creator_state(conn: sqlite3.Connection, handle: str) -> sqlite3.Row | None:
+    """Previous collection state for a handle, or None if never harvested."""
+    return conn.execute(
+        "SELECT * FROM creators WHERE handle = ?", (handle,)).fetchone()
+
+
+def record_creator_run(conn: sqlite3.Connection, handle: str, latest_shortcode,
+                       found: int, at: str) -> None:
+    """Save the watermark and counts for a collection run."""
+    conn.execute(
+        """INSERT INTO creators
+             (handle, first_seen_at, last_run_at, latest_shortcode,
+              last_run_found, total_found)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(handle) DO UPDATE SET
+             last_run_at = excluded.last_run_at,
+             -- keep the old watermark when a run finds nothing new
+             latest_shortcode = COALESCE(excluded.latest_shortcode,
+                                         creators.latest_shortcode),
+             last_run_found = excluded.last_run_found,
+             total_found = creators.total_found + excluded.last_run_found""",
+        (handle, at, at, latest_shortcode, found, found),
+    )
+    conn.commit()

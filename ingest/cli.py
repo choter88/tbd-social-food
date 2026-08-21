@@ -331,9 +331,14 @@ def cmd_export_lists(conn) -> None:
           file=sys.stderr)
 
 
-def cmd_collect(handles: list[str], from_file: str | None, limit: int | None,
-                browser: str | None) -> None:
+def cmd_collect(conn, handles: list[str], from_file: str | None,
+                limit: int | None, browser: str | None) -> None:
     """Print reel URLs for each creator, with a # comment naming each one.
+
+    How deep to scroll is decided per creator, not globally: a handle we have
+    never harvested gets the newest FIRST_RUN_LIMIT reels, while one we have
+    seen before is scrolled only until it reaches reels already in the
+    database (see KNOWN_RUN_TO_STOP). An explicit --limit overrides both.
 
     `batch` skips #-comment lines, so the annotated output can be appended
     straight to urls.txt and stays readable months later.
@@ -346,45 +351,38 @@ def cmd_collect(handles: list[str], from_file: str | None, limit: int | None,
     if not handles:
         print("no creators given — pass handles or --from a file", file=sys.stderr)
         return
-    results, errors = collect.collect(handles, limit, browser)
+
+    known = frozenset(db.known_shortcodes(conn))
+    plan, fresh = [], set()
+    for h in handles:
+        state = db.creator_state(conn, h)
+        if limit is not None:
+            plan.append((h, limit))          # explicit override wins
+        elif state is None:
+            plan.append((h, collect.FIRST_RUN_LIMIT))
+            fresh.add(h)
+        else:
+            # Unbounded: the catch-up check ends the scroll, not a count.
+            plan.append((h, None))
+    for h, lim in plan:
+        kind = ("first run" if h in fresh else
+                "explicit limit" if limit is not None else "incremental")
+        print(f"@{h}: {kind}" + (f", newest {lim}" if lim else ""), file=sys.stderr)
+
+    results, watermarks, errors = collect.collect(plan, browser, known)
+
+    ts = now_iso()
     for handle, urls in results.items():
-        print(f"# @{handle} — {len(urls)} reels collected {now_iso()[:10]}")
-        for url in urls:
-            print(url)
+        if urls:
+            print(f"# @{handle} — {len(urls)} reels collected {ts[:10]}")
+            for url in urls:
+                print(url)
+        db.record_creator_run(conn, handle, watermarks.get(handle), len(urls), ts)
+
     total = sum(len(u) for u in results.values())
-    print(f"\n{total} urls from {len(results)} creators", file=sys.stderr)
+    print(f"\n{total} new urls from {len(results)} creators", file=sys.stderr)
     for handle, err in errors.items():
         print(f"  failed: @{handle} — {err}", file=sys.stderr)
-
-
-def cmd_prune(conn, dry_run: bool) -> None:
-    """Delete WAVs whose transcript is already stored.
-
-    A WAV is only whisper's input; once the transcript is in the database
-    nothing reads it again, and ffmpeg can rebuild it from the .mp4. Videos
-    are never touched — `reextract` re-samples frames from them every time
-    the extraction prompt changes, so deleting those would mean re-fetching.
-    A WAV whose post has no transcript (mid-run, or transcription failed) is
-    kept: that's the one case where the audio might still be wanted.
-    """
-    freed = kept = removed = 0
-    for wav in sorted(fetch.MEDIA_DIR.glob("*.wav")):
-        row = conn.execute("SELECT transcript FROM posts WHERE shortcode = ?",
-                           (wav.stem,)).fetchone()
-        if row and row["transcript"]:
-            freed += wav.stat().st_size
-            removed += 1
-            if not dry_run:
-                wav.unlink()
-        else:
-            kept += 1
-    verb = "would free" if dry_run else "freed"
-    print(f"{verb} {freed / 1e6:.0f} MB from {removed} transcribed reels")
-    if kept:
-        print(f"kept {kept} WAVs whose transcript isn't in the database "
-              "(transcription failed or hasn't run)")
-    if dry_run and removed:
-        print("this was a dry run — rerun without --dry-run to delete")
 
 
 def cmd_status(conn) -> None:
@@ -461,7 +459,10 @@ def main() -> None:
     p.add_argument("--from", dest="from_file",
                    help="file of usernames, one per line (# comments allowed)")
     p.add_argument("--limit", type=int,
-                   help="newest N reels per creator instead of the full profile")
+                   help="force newest N reels per creator, overriding the "
+                        "automatic choice (newest 200 for a creator never "
+                        "harvested, otherwise scroll only until reaching "
+                        "reels already in the database)")
     p.add_argument("--browser", default=default_browser,
                    help="borrow the Instagram login from this browser's cookies "
                         "(default: %(default)s); --browser '' to skip and use "
@@ -489,6 +490,7 @@ def main() -> None:
         elif args.cmd == "export-json":
             cmd_export_json(conn, args.types)
         elif args.cmd == "collect":
-            cmd_collect(args.handles, args.from_file, args.limit, args.browser)
+            cmd_collect(conn, args.handles, args.from_file, args.limit,
+                        args.browser)
     finally:
         conn.close()

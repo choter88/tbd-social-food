@@ -42,6 +42,14 @@ SHORTCODE_RE = re.compile(r"/(?:reel|reels|p)/([A-Za-z0-9_-]+)")
 # short fuse silently truncates a catalog and reports it as complete.
 IDLE_ROUNDS = 8
 
+# On a repeat visit, stop once this many consecutive already-known reels turn
+# up. Not 1: Instagram lets a creator pin up to 3 posts to the top of their
+# grid, and a pinned old reel would otherwise end the scroll immediately.
+KNOWN_RUN_TO_STOP = 8
+
+# How many recent reels to take from a creator we have never harvested.
+FIRST_RUN_LIMIT = 200
+
 
 def browser_cookies(browser: str) -> list[dict]:
     """Instagram cookies from a local browser, in Playwright's format.
@@ -96,10 +104,21 @@ def diagnose(page) -> str:
             f"layout again (selector: {POST_LINKS})")
 
 
-def scroll_profile(page, handle: str, limit: int | None, wait: int) -> list[str]:
-    """Scroll one creator's reels tab, return canonical URLs newest-first."""
+def scroll_profile(page, handle: str, limit: int | None, wait: int,
+                   known: frozenset = frozenset()) -> tuple[list[str], str | None]:
+    """Scroll one creator's reels tab. Returns (new URLs newest-first, newest
+    shortcode seen).
+
+    `known` holds shortcodes already in the database. Since a profile grid is
+    newest-first, a run of consecutive known reels means we have caught up on
+    this creator, so the scroll stops there instead of walking the whole
+    profile. The newest shortcode is returned whether or not it was new, so
+    the watermark still advances on a run that finds nothing.
+    """
     urls: list[str] = []  # discovery order == grid order == newest first
     seen: set[str] = set()
+    newest: str | None = None
+    known_run = 0
     print(f"@{handle}: opening (up to {wait}s)", file=sys.stderr)
     page.goto(f"https://www.instagram.com/{handle}/reels/")
     try:
@@ -121,11 +140,28 @@ def scroll_profile(page, handle: str, limit: int | None, wait: int) -> list[str]
         hrefs = page.eval_on_selector_all(
             POST_LINKS, "els => els.map(e => e.getAttribute('href'))")
         before = len(seen)
+        caught_up = False
         for href in hrefs:
             m = SHORTCODE_RE.search(href or "")
-            if m and m.group(1) not in seen:
-                seen.add(m.group(1))
-                urls.append(f"https://www.instagram.com/reel/{m.group(1)}/")
+            if not m or m.group(1) in seen:
+                continue
+            code = m.group(1)
+            seen.add(code)
+            if newest is None:
+                newest = code  # first tile in grid order == most recent reel
+            if code in known:
+                known_run += 1
+                if known_run >= KNOWN_RUN_TO_STOP:
+                    caught_up = True
+                    break
+            else:
+                known_run = 0
+                urls.append(f"https://www.instagram.com/reel/{code}/")
+        if caught_up:
+            print(f"\r@{handle}: {len(urls)} new "
+                  f"(caught up: hit {KNOWN_RUN_TO_STOP} already-ingested reels)",
+                  file=sys.stderr)
+            return (urls[:limit] if limit else urls), newest
         if len(seen) == before:
             idle += 1
             # Nothing new: Instagram is probably still fetching the next
@@ -146,14 +182,18 @@ def scroll_profile(page, handle: str, limit: int | None, wait: int) -> list[str]
     # get with a bigger --limit; going idle means either the catalog ran out
     # or the profile is slower than IDLE_ROUNDS allows for.
     hit_limit = limit is not None and len(seen) >= limit
-    why = "reached --limit" if hit_limit else f"no new posts after {IDLE_ROUNDS} tries"
-    print(f"\r@{handle}: {len(seen)} urls ({why})", file=sys.stderr)
-    return urls[:limit] if limit else urls
+    why = "reached limit" if hit_limit else f"no new posts after {IDLE_ROUNDS} tries"
+    print(f"\r@{handle}: {len(urls)} new of {len(seen)} seen ({why})",
+          file=sys.stderr)
+    return (urls[:limit] if limit else urls), newest
 
 
-def collect(handles: list[str], limit: int | None = None,
-            browser: str | None = None) -> tuple[dict, dict]:
-    """Collect reel URLs for each handle. Returns ({handle: urls}, {handle: error}).
+def collect(plan: list[tuple], browser: str | None = None,
+            known: frozenset = frozenset()) -> tuple[dict, dict, dict]:
+    """Collect reel URLs. Returns ({handle: urls}, {handle: newest}, {handle: error}).
+
+    `plan` is a list of (handle, limit) — the caller decides how deep to go
+    for each creator based on whether it has been harvested before.
 
     All handles share one browser session — relaunching per creator would be
     both slower and a stranger pattern to watch from the outside. One bad
@@ -163,6 +203,7 @@ def collect(handles: list[str], limit: int | None = None,
     from playwright.sync_api import sync_playwright  # lazy: heavy import
 
     results: dict[str, list[str]] = {}
+    watermarks: dict[str, str | None] = {}
     errors: dict[str, str] = {}
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(str(PROFILE_DIR), headless=False)
@@ -184,7 +225,7 @@ def collect(handles: list[str], limit: int | None = None,
         # A borrowed session only needs the page to load; without one you have
         # to log in by hand in the window, which takes as long as it takes.
         wait = 30 if borrowed else 180
-        for i, handle in enumerate(handles):
+        for i, (handle, limit) in enumerate(plan):
             if i:
                 # Breather between creators, deliberately not zero. Widen via
                 # COLLECT_PAUSE_MIN/MAX in .env if Instagram starts pushing
@@ -197,9 +238,10 @@ def collect(handles: list[str], limit: int | None = None,
                       file=sys.stderr)
                 page.wait_for_timeout(pause * 1000)
             try:
-                results[handle] = scroll_profile(page, handle, limit, wait)
+                results[handle], watermarks[handle] = scroll_profile(
+                    page, handle, limit, wait, known)
             except Exception as e:
                 errors[handle] = str(e)
                 print(f"@{handle}: FAILED — {e}", file=sys.stderr)
         ctx.close()
-    return results, errors
+    return results, watermarks, errors
