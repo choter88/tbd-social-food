@@ -220,6 +220,11 @@ Things to know:
 - **`low_content = 1`** marks reels whose transcript is under ~50 characters —
   usually music-only reels. They still get extracted, because the caption
   alone often names the restaurant and location.
+- **Silent reels are not failures.** Instagram strips the audio track from
+  posts that get copyright claims (mostly older ones), so the download has
+  video and no sound. Those skip transcription and extract from the caption
+  and frames instead, with `transcript_engine` left null — the restaurant
+  name is usually on screen anyway.
 - **`location_source`** records where the location came from (`caption` /
   `audio` / `video` / `none` — `video` means on-screen text or signage).
   Reviewers often never say the location out loud. When it's `none`, the

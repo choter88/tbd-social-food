@@ -66,6 +66,15 @@ def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
         # prepare_filename predicted; fall back to a directory scan
         src = video_path(meta["id"]) or src
 
+    # Some reels genuinely have no audio track -- Instagram strips it from
+    # posts that get copyright claims, which mostly bites older ones. That is
+    # not a failure: the caption and on-screen text still carry the
+    # restaurant name, and frames are read regardless. Returning wav=None
+    # lets the caller skip transcription instead of losing the whole post to
+    # an ffmpeg error about an output with no streams.
+    if not has_audio(src):
+        return meta, src, None
+
     wav = MEDIA_DIR / f"{meta['id']}.wav"
     proc = subprocess.run(
         ["ffmpeg", "-y", "-i", str(src),
@@ -76,6 +85,16 @@ def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
         # last part of stderr is where ffmpeg puts the actual error
         raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode(errors='replace')[-500:]}")
     return meta, src, wav
+
+
+def has_audio(video: Path) -> bool:
+    """Does this file contain an audio stream at all?"""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a",
+         "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(video)],
+        capture_output=True, timeout=30,
+    )
+    return bool(proc.stdout.strip())
 
 
 def frame_times(duration: float) -> list[float]:

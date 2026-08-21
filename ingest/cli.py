@@ -50,12 +50,20 @@ def process_url(conn, url: str, browser: str) -> None:
         raw_metadata=json.dumps(meta),
     )
 
-    try:
-        transcript, engine = transcribe.transcribe(wav)
-    except Exception as e:
-        db.upsert_post(conn, **common, status="transcribe_failed", error=str(e)[:1000])
-        print(f"   transcribe failed: {e}")
-        return
+    if wav is None:
+        # Silent video (Instagram strips audio from copyright-claimed reels).
+        # Not a failure -- extraction still reads the caption and the frames,
+        # which is where the restaurant name usually is anyway.
+        transcript, engine = "", None
+        print("   no audio track — extracting from caption + frames only")
+    else:
+        try:
+            transcript, engine = transcribe.transcribe(wav)
+        except Exception as e:
+            db.upsert_post(conn, **common, status="transcribe_failed",
+                           error=str(e)[:1000])
+            print(f"   transcribe failed: {e}")
+            return
 
     low = transcribe.is_low_content(transcript)
     post_id = db.upsert_post(conn, **common, transcript=transcript,
@@ -64,7 +72,8 @@ def process_url(conn, url: str, browser: str) -> None:
     # committed nothing reads it again (reextract re-samples frames from the
     # .mp4 and reads the transcript from SQLite), and ffmpeg can rebuild it
     # from the video if it's ever needed. ~3.4 MB per reel otherwise.
-    wav.unlink(missing_ok=True)
+    if wav is not None:
+        wav.unlink(missing_ok=True)
     if low:
         print("   low_content: transcript under 50 chars (music-only reel?)")
     # Extraction still runs on low-content reels: the caption and on-screen
