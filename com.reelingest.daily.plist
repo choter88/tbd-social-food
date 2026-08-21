@@ -6,10 +6,23 @@
     <string>com.reelingest.daily</string>
 
     <!-- A LaunchAgent, not a Daemon, on purpose: `ingest collect` drives a
-         visible browser, which needs the logged-in GUI session. -->
+         visible browser, which needs the logged-in GUI session.
+
+         Run *inside a real Terminal.app window* rather than directly, via
+         osascript: a process launchd starts directly is a child of launchd,
+         not of Terminal, so it does NOT inherit Terminal's Full Disk Access
+         grant -- every yt-dlp cookie read then fails with "Operation not
+         permitted" even though the identical command works fine typed into
+         a Terminal window by hand. Running inside Terminal sidesteps this
+         instead of chasing FDA grants for a venv binary that changes path
+         every time the venv is rebuilt. run-ingest.sh's own output is
+         redirected explicitly here, since launchd's StandardOutPath below
+         would otherwise only capture osascript's own (empty) output. -->
     <key>ProgramArguments</key>
     <array>
-        <string>/Users/choclaw/tbd-social-food/run-ingest.sh</string>
+        <string>/usr/bin/osascript</string>
+        <string>-e</string>
+        <string>tell application "Terminal" to do script "/Users/choclaw/tbd-social-food/run-ingest.sh >> /Users/choclaw/tbd-social-food/scheduled.log 2>&amp;1; exit"</string>
     </array>
 
     <key>StartCalendarInterval</key>
