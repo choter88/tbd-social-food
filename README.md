@@ -331,7 +331,8 @@ sqlite3 -header -column reels.db "SELECT COALESCE(flag,'(resolved)') AS outcome,
 ## Scheduled ingestion
 
 `run-ingest.sh` does a full pass unattended: pull any creator-list changes,
-collect each creator's recent reels, then process whatever is new. It takes a
+collect each creator's recent reels, process whatever is new, then geocode
+any new restaurants and look up their contact details. It takes a
 lock so overlapping runs can't happen, and it paces itself far more politely
 than an interactive run (20–45s between fetches, 30–90s between creators) —
 nobody is waiting on a 3am job, so there is no reason to hurry it.

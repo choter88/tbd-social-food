@@ -40,6 +40,15 @@ ingest collect --from creators.txt >> urls.txt
 echo "--- processing ---"
 ingest batch urls.txt
 
+# Both of these only touch places that are not already resolved, so a night
+# with no new restaurants costs nothing. Both commit per place and skip what
+# is done, so an interrupted run just picks up where it stopped next time.
+echo "--- geocoding ---"
+ingest geocode
+
+echo "--- contacts ---"
+ingest contacts
+
 echo "--- status ---"
 ingest status
 echo "=== $(date '+%F %T') done ==="
