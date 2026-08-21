@@ -156,6 +156,20 @@ rather than a single one, because Instagram lets creators pin up to three
 posts to the top of their grid and a pinned old reel would otherwise end the
 scroll immediately.
 
+Each creator's results are written to `urls.txt` and the `creators` table as
+soon as *that creator* finishes, not once at the end of the whole
+`--from creators.txt` pass — so stopping a long multi-creator run partway
+through only loses whatever the current creator was still scrolling, not
+everyone already done.
+
+Incremental mode is still bounded by `FIRST_RUN_LIMIT` (200), not truly
+unbounded, on purpose: catch-up depends on this creator's previously
+collected reels having actually made it into `posts` (i.e. a `batch` run
+reached them). If a run collects a creator's URLs but gets interrupted
+before fetching them, nothing looks "known" next time and catch-up won't
+fire — without the cap, that creator's *entire* catalog gets scrolled with
+nothing to stop it.
+
 ```bash
 sqlite3 -header -column reels.db "SELECT handle, last_run_at, last_run_found, total_found FROM creators ORDER BY last_run_at DESC LIMIT 10"
 ```

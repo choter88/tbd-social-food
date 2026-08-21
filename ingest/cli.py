@@ -462,15 +462,20 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
                 "explicit limit" if limit is not None else "incremental")
         print(f"@{h}: {kind}" + (f", newest {lim}" if lim else ""), file=sys.stderr)
 
-    results, watermarks, errors = collect.collect(plan, browser, known)
-
-    ts = now_iso()
-    for handle, urls in results.items():
+    def flush(handle, urls, watermark):
+        # Fires after each creator finishes, not once at the end of the
+        # whole run — a multi-creator pass can take a long time, and without
+        # this, killing it (or a crash) mid-run loses every creator's
+        # results, not just the one in progress. Hit this for real once.
+        ts = now_iso()
         if urls:
             print(f"# @{handle} — {len(urls)} reels collected {ts[:10]}")
             for url in urls:
                 print(url)
-        db.record_creator_run(conn, handle, watermarks.get(handle), len(urls), ts)
+            sys.stdout.flush()
+        db.record_creator_run(conn, handle, watermark, len(urls), ts)
+
+    results, watermarks, errors = collect.collect(plan, browser, known, on_done=flush)
 
     total = sum(len(u) for u in results.values())
     print(f"\n{total} new urls from {len(results)} creators", file=sys.stderr)

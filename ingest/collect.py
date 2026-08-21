@@ -189,11 +189,17 @@ def scroll_profile(page, handle: str, limit: int | None, wait: int,
 
 
 def collect(plan: list[tuple], browser: str | None = None,
-            known: frozenset = frozenset()) -> tuple[dict, dict, dict]:
+            known: frozenset = frozenset(), on_done=None) -> tuple[dict, dict, dict]:
     """Collect reel URLs. Returns ({handle: urls}, {handle: newest}, {handle: error}).
 
     `plan` is a list of (handle, limit) — the caller decides how deep to go
     for each creator based on whether it has been harvested before.
+
+    `on_done(handle, urls, watermark)`, if given, fires after each creator
+    finishes — not just once at the very end. A multi-creator run can take
+    a long time, and without this, killing it mid-run (or it dying to a
+    crash) loses every creator's results, not just the one in progress:
+    nothing hit disk or the database yet. Hit this for real once already.
 
     All handles share one browser session — relaunching per creator would be
     both slower and a stranger pattern to watch from the outside. One bad
@@ -238,10 +244,13 @@ def collect(plan: list[tuple], browser: str | None = None,
                       file=sys.stderr)
                 page.wait_for_timeout(pause * 1000)
             try:
-                results[handle], watermarks[handle] = scroll_profile(
-                    page, handle, limit, wait, known)
+                urls, watermark = scroll_profile(page, handle, limit, wait, known)
             except Exception as e:
                 errors[handle] = str(e)
                 print(f"@{handle}: FAILED — {e}", file=sys.stderr)
+                continue
+            results[handle], watermarks[handle] = urls, watermark
+            if on_done:
+                on_done(handle, urls, watermark)
         ctx.close()
     return results, watermarks, errors
