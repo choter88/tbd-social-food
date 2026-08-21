@@ -230,6 +230,57 @@ Things to know:
   a paraphrased quote drops its row, a stance above `mentioned` with no
   surviving evidence demotes to `mentioned`.
 
+## Scheduled ingestion
+
+`run-ingest.sh` does a full pass unattended: pull any creator-list changes,
+collect each creator's recent reels, then process whatever is new. It takes a
+lock so overlapping runs can't happen, and it paces itself far more politely
+than an interactive run (20–45s between fetches, 30–90s between creators) —
+nobody is waiting on a 3am job, so there is no reason to hurry it.
+
+`COLLECT_LIMIT` (default 50) is how many recent reels it looks at per creator
+per run. Small is right for a recurring job: new reels appear at the top of a
+profile, and anything already ingested is skipped by shortcode, so a daily
+pass naturally picks up only what's new. When you add a creator you have
+never harvested, do the deep pass once by hand instead:
+
+```bash
+ingest collect somenewhandle --limit 200 >> urls.txt && ingest batch urls.txt
+```
+
+**Adding creators.** Edit `creators.txt`, commit, and push. The scheduled run
+does `git pull` first, so the mini picks up the new handle on its next pass —
+no need to log into it at all.
+
+```bash
+echo somenewhandle >> creators.txt && git commit -am "add somenewhandle" && git push
+```
+
+**Installing the schedule** (on the machine that will run it):
+
+```bash
+cp com.reelingest.daily.plist ~/Library/LaunchAgents/
+launchctl load ~/Library/LaunchAgents/com.reelingest.daily.plist
+```
+
+Runs daily at 03:00, logging to `scheduled.log`. Edit the plist's
+`StartCalendarInterval` for a different time; the paths in it assume the
+mini's `/Users/choclaw/tbd-social-food`, so adjust if that differs. Trigger a
+run immediately to check it works:
+
+```bash
+launchctl start com.reelingest.daily && tail -f scheduled.log
+```
+
+To stop it: `launchctl unload ~/Library/LaunchAgents/com.reelingest.daily.plist`.
+
+Two requirements worth knowing. It is a LaunchAgent rather than a Daemon
+because `ingest collect` drives a visible browser, which needs the logged-in
+GUI session — so **the machine must be logged in** (locked screen is fine,
+logged out is not). And launchd's PATH does not include Homebrew, which is
+why the plist sets it explicitly; without that, ffmpeg and whisper-cli are
+not found.
+
 ## Moving to another machine
 
 The code travels through git; the data does not (`media/`, `reels.db`, and

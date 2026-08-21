@@ -22,3 +22,5 @@ urls-test-*.txt
 
 # macOS
 .DS_Store
+
+scheduled.log

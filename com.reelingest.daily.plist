@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.reelingest.daily</string>
+
+    <!-- A LaunchAgent, not a Daemon, on purpose: `ingest collect` drives a
+         visible browser, which needs the logged-in GUI session. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/choclaw/tbd-social-food/run-ingest.sh</string>
+    </array>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key><integer>3</integer>
+        <key>Minute</key><integer>0</integer>
+    </dict>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/choclaw/tbd-social-food</string>
+
+    <key>StandardOutPath</key>
+    <string>/Users/choclaw/tbd-social-food/scheduled.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/choclaw/tbd-social-food/scheduled.log</string>
+
+    <!-- Homebrew's bin is not on launchd's default PATH; ffmpeg and
+         whisper-cli live there. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
