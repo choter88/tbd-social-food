@@ -64,6 +64,9 @@ def connect() -> sqlite3.Connection:
         # they just predate the new fields. Re-extracting a post fills them.
         conn.execute("ALTER TABLE extractions ADD COLUMN content_type TEXT")
         conn.executescript(SCHEMA.read_text())
+    elif version == 9:
+        # v10 adds the places table; CREATE TABLE IF NOT EXISTS covers it.
+        conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
@@ -183,5 +186,92 @@ def record_creator_run(conn: sqlite3.Connection, handle: str, latest_shortcode,
              last_run_found = excluded.last_run_found,
              total_found = creators.total_found + excluded.last_run_found""",
         (handle, at, at, latest_shortcode, found, found),
+    )
+    conn.commit()
+
+
+def places_to_geocode(conn: sqlite3.Connection, redo: bool = False) -> list[dict]:
+    """Distinct restaurants worth geocoding, most-reviewed first.
+
+    Merged on a normalized name+city so a place four creators reviewed is
+    resolved once. Picks the longest location_text seen for it -- if any
+    creator said the street address out loud, that is the one worth querying
+    with. Skips anything already resolved unless `redo`.
+    """
+    from .geocode import place_key
+
+    rows = conn.execute(
+        """SELECT m.restaurant_name AS name, m.city AS city, m.location_text AS loc
+             FROM mentions m
+             JOIN extractions e ON e.id = m.extraction_id
+            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)
+              AND m.restaurant_name IS NOT NULL AND m.restaurant_name != ''""").fetchall()
+    done = set()
+    if not redo:
+        done = {r[0] for r in conn.execute(
+            "SELECT place_key FROM places WHERE resolved_at IS NOT NULL")}
+
+    merged: dict[str, dict] = {}
+    for r in rows:
+        key = place_key(r["name"], r["city"])
+        if key in done:
+            continue
+        cur = merged.setdefault(key, {"place_key": key, "name": r["name"],
+                                      "city": r["city"], "loc": r["loc"], "n": 0})
+        cur["n"] += 1
+        # prefer the most specific location any creator gave for this place
+        if len(r["loc"] or "") > len(cur["loc"] or ""):
+            cur["loc"] = r["loc"]
+    return sorted(merged.values(), key=lambda p: -p["n"])
+
+
+def save_place(conn: sqlite3.Connection, key: str, name: str, city: str | None,
+               got: dict, at: str) -> None:
+    """Upsert one geocoding result. Committed immediately: a killed run should
+    lose at most the place in flight, never the ones already resolved."""
+    conn.execute(
+        """INSERT INTO places
+             (place_key, name, display_name, city, street_address, lat, lon,
+              precision, source, match_score, flag, query, resolved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(place_key) DO UPDATE SET
+             name = excluded.name, display_name = excluded.display_name,
+             city = excluded.city, street_address = excluded.street_address,
+             lat = excluded.lat, lon = excluded.lon,
+             precision = excluded.precision, source = excluded.source,
+             match_score = excluded.match_score, flag = excluded.flag,
+             query = excluded.query, resolved_at = excluded.resolved_at""",
+        (key, name, got.get("display_name"), got.get("city") or city,
+         got.get("street_address"), got.get("lat"), got.get("lon"),
+         got.get("precision") or "none", got.get("source"), got.get("match_score"),
+         got.get("flag"), got.get("query"), at),
+    )
+    conn.commit()
+
+
+def places_for_contacts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Places with a real street address and no contact lookup yet.
+
+    Only exact-address places are eligible: looking up contacts for a pin we
+    are unsure of compounds one uncertainty with another.
+    """
+    return conn.execute(
+        """SELECT place_key, name, display_name, street_address
+             FROM places
+            WHERE lat IS NOT NULL
+              AND precision IN ('poi', 'rooftop')
+              AND street_address IS NOT NULL AND street_address != ''
+              AND contacts_at IS NULL
+            ORDER BY place_key""").fetchall()
+
+
+def save_contacts(conn: sqlite3.Connection, key: str, rec: dict | None, at: str) -> None:
+    """Store a contact lookup. A miss is recorded too (contacts_at set, tel/web
+    empty) so a rerun doesn't ask again for something OSM simply doesn't have."""
+    conn.execute(
+        "UPDATE places SET tel = ?, web = ?, contact_name = ?, contacts_at = ? "
+        "WHERE place_key = ?",
+        ((rec or {}).get("tel"), (rec or {}).get("web"),
+         (rec or {}).get("matched"), at, key),
     )
     conn.commit()

@@ -262,6 +262,72 @@ Things to know:
   a paraphrased quote drops its row, a stance above `mentioned` with no
   surviving evidence demotes to `mentioned`.
 
+## Geocoding and contacts
+
+`ingest geocode` turns extracted restaurant names into coordinates; `ingest
+contacts` adds phone and website. Both are sequential, rate-limited, and
+commit each result as it lands, so a killed run keeps everything it already
+finished.
+
+```bash
+ingest geocode              # resolve every unresolved place, most-reviewed first
+ingest geocode --limit 50   # just the first N
+ingest geocode --redo       # re-resolve places already done
+ingest contacts             # phone/website for exact-address places only
+```
+
+Geocoding merges mentions into a `places` table on a normalized name+city, so
+a restaurant four creators reviewed is resolved once rather than four times.
+`mentions` stays per-review — four independent opinions is the product;
+`places` is the physical thing a pin points at.
+
+**The governing rule is reject, do not settle.** A pin in the middle of "Los
+Angeles" looks like data and is not, and a confidently wrong pin sends
+someone to the wrong restaurant. So a candidate is only taken when it is a
+real point on a real business, and everything declined is recorded as a
+`flag` explaining why:
+
+| flag | meaning |
+|---|---|
+| *(none)* | resolved cleanly |
+| `NAME_DIFFERS` | resolved, but the matched name doesn't share a word with ours — **kept with coordinates**, needs review |
+| `AMBIGUOUS` | not enough to identify a branch (no city), so we never asked |
+| `LOW_SCORE` | the geocoder had candidates; none cleared the bar |
+| `NOT_FOUND` | the geocoder had nothing |
+
+The guards, in the order they bite:
+
+- **No city means don't ask.** "Taco Bell" with no branch returns a real store
+  at score 100 somewhere arbitrary, and a bare fragment like "Marlborough
+  Ave, 4000" matches a real Marlborough Ave two thousand miles away. Both
+  produced confident nonsense in testing.
+- **A centroid is not a resolution.** ArcGIS `Addr_type` of `Locality`, `Postal`
+  and friends is rejected however well it scores.
+- **The match must be near its own city.** Each city is geocoded once as a
+  rough anchor; a hit further than `RADIUS_KM` (60) away is the right name in
+  the wrong metro.
+- **`score >= 80`.** A floor against the tail, not a fine discriminator — in
+  practice the score distribution is sharply bimodal.
+- **x is longitude, y is latitude.** Asserted, because swapping them is the
+  classic bug and it silently puts Los Angeles in Antarctica.
+
+**Misspelling correction is a side effect, not a spellchecker.** When the
+geocoder matches a garbled transcription to a real record, that record's
+spelling is kept as `display_name` — which is what turns "mooscraft barbecue"
+into Moo's Craft Barbecue. Note that `NAME_DIFFERS` is a needs-review bucket,
+not a verdict: the token guard cannot tell "garble, right restaurant" from
+"wrong business entirely", so those are flagged rather than trusted or
+dropped.
+
+Contacts are stricter, because a wrong phone number sends real calls to a
+stranger: only exact-address places are looked up at all, and OSM's own name
+for whatever it matched must share a distinctive word with ours. The result
+is deliberately sparse — that is the guard working, not a bug.
+
+```bash
+sqlite3 -header -column reels.db "SELECT COALESCE(flag,'(resolved)') AS outcome, COUNT(*) FROM places GROUP BY flag ORDER BY 2 DESC"
+```
+
 ## Scheduled ingestion
 
 `run-ingest.sh` does a full pass unattended: pull any creator-list changes,

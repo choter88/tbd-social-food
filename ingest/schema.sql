@@ -38,7 +38,11 @@
 -- v9: added creators — per-handle collection state, so a repeat visit can
 --     scroll only until it reaches reels already ingested instead of
 --     re-walking the whole profile. Additive (CREATE TABLE).
-PRAGMA user_version = 9;
+-- v10: added places — one row per real restaurant, merged across every
+--     mention of it, with geocoded coordinates and (optionally) contact
+--     details. mentions stay per-review; places is what a map renders.
+--     Additive (CREATE TABLE).
+PRAGMA user_version = 10;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -126,4 +130,34 @@ CREATE TABLE IF NOT EXISTS creators (
     latest_shortcode TEXT,     -- newest reel seen on the last run: the watermark
     last_run_found   INTEGER,  -- new URLs that run produced
     total_found      INTEGER   -- new URLs across all runs
+);
+
+-- One row per real-world restaurant, keyed by a normalized name+city, so the
+-- same place reviewed by four creators is geocoded once rather than four
+-- times. mentions remain per-review (that IS the product -- four independent
+-- opinions); places is the physical thing a map pin points at.
+--
+-- `flag` records why a place has no usable coordinates, because "we could not
+-- resolve this" and "we did not try" are different facts and both beat a
+-- confidently wrong pin. `precision` survives to the UI so an approximate pin
+-- can be drawn differently from an exact one -- a viewer who sees a hollow
+-- pin knows not to trust the corner it sits on.
+CREATE TABLE IF NOT EXISTS places (
+    place_key       TEXT PRIMARY KEY,  -- normalized "name|city"; the merge key
+    name            TEXT,              -- as our extractor read it
+    display_name    TEXT,              -- geocoder's spelling, when it corrects ours
+    city            TEXT,
+    street_address  TEXT,
+    lat             REAL,
+    lon             REAL,
+    precision       TEXT CHECK (precision IN ('poi', 'rooftop', 'street', 'none')),
+    source          TEXT,              -- arcgis | nominatim | manual
+    match_score     REAL,
+    flag            TEXT CHECK (flag IN ('AMBIGUOUS', 'LOW_SCORE', 'NAME_DIFFERS', 'NOT_FOUND')),
+    query           TEXT,              -- what we actually asked, for debugging a bad match
+    tel             TEXT,
+    web             TEXT,
+    contact_name    TEXT,              -- OSM's name for whatever it matched, to audit the guard
+    resolved_at     TEXT,
+    contacts_at     TEXT
 );

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import collect, db, extract, fetch, transcribe
+from . import collect, contacts, db, extract, fetch, geocode, transcribe
 
 
 def now_iso() -> str:
@@ -483,6 +483,66 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
         print(f"  failed: @{handle} — {err}", file=sys.stderr)
 
 
+def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
+    """Resolve distinct restaurants to coordinates.
+
+    Sequential and rate-limited (ArcGIS throttles hard under parallel load),
+    and every result is committed as it lands so a killed run keeps what it
+    already resolved. Rerunning skips anything already resolved.
+    """
+    todo = db.places_to_geocode(conn, redo)
+    if limit:
+        todo = todo[:limit]
+    if not todo:
+        print("nothing to geocode — every place is already resolved")
+        return
+    print(f"{len(todo)} places to resolve (most-reviewed first)")
+    counts, anchors = {}, {}   # anchors: city -> centroid, fetched once each
+    for i, p in enumerate(todo, 1):
+        if i > 1:
+            time.sleep(sleep)
+        got = geocode.resolve(p["name"], p["loc"], p["city"], sleep=sleep,
+                              anchors=anchors)
+        db.save_place(conn, p["place_key"], p["name"], p["city"], got, now_iso())
+        outcome = got.get("flag") or got.get("precision") or "?"
+        counts[outcome] = counts.get(outcome, 0) + 1
+        if got.get("lat") is not None:
+            note = f" [{got['flag']}]" if got.get("flag") else ""
+            name = got.get("display_name") or p["name"]
+            print(f"  [{i}/{len(todo)}] {name} -> {got.get('street_address') or '?'}"
+                  f" ({got.get('match_score', 0):.0f}){note}")
+        else:
+            print(f"  [{i}/{len(todo)}] {p['name']}: {got.get('flag')}")
+    print("\n" + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+
+
+def cmd_contacts(conn, limit: int | None, sleep: float) -> None:
+    """Look up phone/website for places with an exact street address."""
+    todo = db.places_for_contacts(conn)
+    if limit:
+        todo = todo[:limit]
+    if not todo:
+        print("nothing to enrich — no unlooked-up places with an exact address")
+        return
+    print(f"{len(todo)} exact-address places to look up")
+    found = 0
+    for i, p in enumerate(todo, 1):
+        if i > 1:
+            time.sleep(sleep)
+        name = p["display_name"] or p["name"]
+        try:
+            rec = contacts.contacts_for(name, p["street_address"])
+        except Exception as e:
+            print(f"  [{i}/{len(todo)}] {name}: {e}", file=sys.stderr)
+            continue          # no contacts_at written: retried next run
+        db.save_contacts(conn, p["place_key"], rec, now_iso())
+        if rec:
+            found += 1
+            print(f"  [{i}/{len(todo)}] {name}: "
+                  f"{rec['tel'] or '-'} | {rec['web'] or '-'}")
+    print(f"\n{found} of {len(todo)} matched (sparse is the guards working)")
+
+
 def cmd_status(conn) -> None:
     total = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
     print(f"posts: {total}")
@@ -519,6 +579,22 @@ def main() -> None:
     p.add_argument("--post-id", type=int, help="re-extract a single post by id")
 
     sub.add_parser("status", help="counts by status, low_content, extraction coverage")
+
+    p = sub.add_parser("geocode",
+                       help="resolve distinct restaurants to coordinates "
+                            "(ArcGIS; rejects centroids and bad matches)")
+    p.add_argument("--limit", type=int, help="only do the first N (most-reviewed first)")
+    p.add_argument("--redo", action="store_true",
+                   help="re-resolve places already resolved")
+    p.add_argument("--sleep", type=float, default=1.1,
+                   help="seconds between requests (default: %(default)s)")
+
+    p = sub.add_parser("contacts",
+                       help="phone/website from OpenStreetMap for exact-address "
+                            "places only; sparse by design")
+    p.add_argument("--limit", type=int, help="only do the first N")
+    p.add_argument("--sleep", type=float, default=1.05,
+                   help="seconds between requests; Nominatim's policy is 1/sec")
 
     p = sub.add_parser("prune",
                        help="delete transcribed reels' .wav files (whisper "
@@ -584,6 +660,10 @@ def main() -> None:
             cmd_reextract(conn, args.post_id)
         elif args.cmd == "status":
             cmd_status(conn)
+        elif args.cmd == "geocode":
+            cmd_geocode(conn, args.limit, args.redo, args.sleep)
+        elif args.cmd == "contacts":
+            cmd_contacts(conn, args.limit, args.sleep)
         elif args.cmd == "prune":
             cmd_prune(conn, args.dry_run)
         elif args.cmd == "export":

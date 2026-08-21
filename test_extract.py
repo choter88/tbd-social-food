@@ -4,6 +4,8 @@ Run with: python test_extract.py  (no API keys or network needed)
 """
 
 from ingest.collect import KNOWN_RUN_TO_STOP
+from ingest.geocode import (build_queries, evaluate, has_street_number,
+                            names_agree, place_key)
 from ingest.extract import normalize
 from ingest.fetch import frame_times, parse_shortcode
 from ingest.transcribe import is_low_content
@@ -120,6 +122,43 @@ def main() -> None:
     # an all-new profile is never cut short
     got, stopped = walk([f"N{i}" for i in range(30)], seen)
     assert len(got) == 30 and not stopped
+
+    # --- geocoding: the reject-don't-settle rules ---
+    # normalization is the merge key: same place, spelled differently, once
+    assert place_key("Nobu", "Malibu") == place_key("  NOBU  ", "malibu")
+    assert place_key("Cafe Bohme", "LA") == place_key("Caf\u00e9 B\u00f6hme", "la")
+
+    # a street number picks the strong query shape
+    assert has_street_number("885 E California Blvd") and not has_street_number("Silver Lake")
+    assert build_queries("Loli Farms", "885 E California Blvd", "Pasadena")[0] == \
+        "Loli Farms, 885 E California Blvd"
+    # no address: name+city, then the "restaurant" retry that pushes the
+    # gazetteer toward business records and away from streets and people
+    assert build_queries("Shirin", None, "Woodland Hills") == \
+        ["Shirin, Woodland Hills", "Shirin restaurant Woodland Hills"]
+
+    poi = {"score": 98.0, "location": {"x": -118.13, "y": 34.13},
+           "attributes": {"Addr_type": "POI", "Match_addr": "Loli Farms, Pasadena",
+                          "Place_addr": "885 E California Blvd", "City": "Pasadena"}}
+    got = evaluate(poi, "Loli Farms")
+    # ArcGIS gives x=lon, y=lat; swapping them puts Los Angeles in Antarctica
+    assert (got["lat"], got["lon"]) == (34.13, -118.13)
+    assert got["precision"] == "poi" and got["flag"] is None
+
+    # a centroid is not a resolution, however well it scores
+    centroid = dict(poi, score=100.0)
+    centroid["attributes"] = dict(poi["attributes"], Addr_type="Locality")
+    assert evaluate(centroid, "Loli Farms") is None
+    assert evaluate(dict(poi, score=61.0), "Loli Farms") is None      # below the floor
+    assert evaluate(dict(poi, location={"x": 0, "y": 0}), "Loli Farms") is None  # null island
+
+    # a differently-named record is KEPT and flagged, not dropped: that is how
+    # a garbled transcription gets corrected to the real name
+    diff = dict(poi)
+    diff["attributes"] = dict(poi["attributes"], Match_addr="Mei Lai Wah, New York")
+    assert evaluate(diff, "Melewa")["flag"] == "NAME_DIFFERS"
+    assert names_agree("Joe\'s Pizza", "Joe\'s Pizza NY")
+    assert not names_agree("Vito\'s Tacos", "Tito\'s Tacos")   # the bad-match case
 
     print("all checks passed")
 

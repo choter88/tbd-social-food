@@ -1,0 +1,241 @@
+"""Stage 4: turn an extracted restaurant name into real coordinates.
+
+The extractor gives a name, a `location_text` that is sometimes a street
+address and often a neighbourhood or nothing, and a city. A map needs a
+lat/lon. This closes that gap.
+
+The governing rule is REJECT, DO NOT SETTLE. A pin in the middle of "Los
+Angeles" looks like data and is not; a confidently-wrong pin sends someone to
+the wrong restaurant, which is worse than an honest gap. So a candidate is
+only taken when it is a real point on a real business, and everything else is
+recorded as a flag explaining why we declined.
+
+Name correction falls out of this for free: when the geocoder matches our
+garbled transcription to a real record, we keep the record's spelling as
+`display_name` -- that is what turns "mooscraft barbecue" into Moo's Craft
+Barbecue. It is a side effect of matching, not a dictionary lookup.
+
+Provider is ArcGIS's World Geocoder (no API key on the free anonymous
+endpoint). It rate limits hard under parallel load, so this is strictly
+sequential. Every place is committed the moment it resolves, so a killed run
+loses at most the one in flight.
+"""
+
+import json
+import math
+import re
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+
+ARCGIS = ("https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer"
+          "/findAddressCandidates")
+UA = {"User-Agent": "reel-ingest/1.0 (personal research; github.com/choter88/tbd-social-food)"}
+
+# Below this, ArcGIS is guessing. In practice the distribution is sharply
+# bimodal -- it either nails a place (95+) or produces junk -- so this is a
+# floor against the tail, not a fine-grained discriminator.
+MIN_SCORE = 80.0
+
+# A resolved point must land within this far of its own city, or it is not
+# that city's restaurant. Generous on purpose -- city centroids are coarse and
+# "Los Angeles" legitimately sprawls -- but it still catches the failure this
+# exists for: a chain name matching a real branch on the wrong coast.
+RADIUS_KM = 60.0
+
+# ArcGIS Addr_type -> our precision. These are points on a thing you can walk
+# into (or at least a specific building).
+PRECISE_TYPES = {
+    "POI": "poi",
+    "PointAddress": "rooftop",
+    "StreetAddress": "street",
+    "StreetInt": "street",
+    "StreetName": "street",
+}
+# ...and these are a centroid wearing a costume. A hit here is NOT a
+# resolution, however high it scores.
+CENTROID_TYPES = {
+    "Locality", "City", "Neighborhood", "Subregion", "Region", "Country",
+    "Postal", "PostalExt", "PostalLoc", "Zone", "Territory", "Block",
+}
+
+# Words too common in restaurant names to prove two names are the same place.
+STOP = {"the", "a", "an", "and", "of", "cafe", "coffee", "kitchen", "restaurant",
+        "bar", "grill", "house", "bakery", "deli", "shop", "co", "company",
+        "llc", "inc", "food", "foods", "eatery", "tacos", "taco", "pizza",
+        "pizzeria", "sushi", "bbq", "barbecue", "market", "club", "room",
+        "place", "juice", "tea", "donuts", "donut"}
+
+
+def normalize(s: str) -> str:
+    """Casefold, strip accents, collapse punctuation and whitespace.
+
+    Also the merge key: this is what makes "Nobu", "nobu" and "Nobu " one
+    place rather than three.
+    """
+    s = unicodedata.normalize("NFKD", s or "")
+    s = "".join(c for c in s if not unicodedata.combining(c))
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", " ", s.lower())).strip()
+
+
+def place_key(name: str, city: str | None) -> str:
+    return f"{normalize(name)}|{normalize(city or '')}"
+
+
+def tokens(s: str) -> set[str]:
+    return {t for t in normalize(s).split() if len(t) > 2 and t not in STOP}
+
+
+def names_agree(ours: str, theirs: str) -> bool:
+    """Do two names share a distinctive word? Empty either side = can't tell."""
+    a, b = tokens(ours), tokens(theirs)
+    if not a or not b:
+        return True          # nothing to contradict; let the score decide
+    return bool(a & b)
+
+
+def km(a_lat, a_lon, b_lat, b_lon) -> float:
+    """Flat-earth distance. Fine at city scale and avoids a dependency."""
+    dy = (a_lat - b_lat) * 111.0
+    dx = (a_lon - b_lon) * 111.0 * math.cos(math.radians(a_lat))
+    return math.hypot(dx, dy)
+
+
+def city_anchor(city: str, cache: dict) -> tuple[float, float] | None:
+    """Rough coordinates for a city, used only as a sanity anchor.
+
+    A centroid is never good enough to publish as a pin, but it is exactly
+    good enough to notice that a "Starbucks, Pasadena" match came back in
+    Connecticut. Cached: a run has far fewer distinct cities than places.
+    """
+    key = normalize(city)
+    if key not in cache:
+        try:
+            cands = arcgis(city)
+            loc = (cands[0].get("location") or {}) if cands else {}
+            cache[key] = ((float(loc["y"]), float(loc["x"]))
+                          if loc.get("x") is not None else None)
+        except Exception:
+            cache[key] = None
+    return cache[key]
+
+
+def has_street_number(location_text: str | None) -> bool:
+    """A leading house number is the signal that location_text is an address
+    rather than a neighbourhood."""
+    return bool(re.search(r"\b\d{1,6}\b", location_text or ""))
+
+
+def build_queries(name: str, location_text: str | None, city: str | None) -> list[str]:
+    """Best signal first, then one differently-shaped retry.
+
+    Feeding the venue name alongside the location is deliberate: geocoders
+    return POI matches, and a POI hit lands on the business rather than the
+    middle of the street. The retry injects "restaurant" to push the gazetteer
+    toward business records and away from streets and people -- that alone
+    rescues places whose first match was a person's name in an office suite.
+    """
+    queries = []
+    if has_street_number(location_text):
+        queries.append(f"{name}, {location_text}")
+    if city:
+        queries.append(f"{name}, {city}")
+        queries.append(f"{name} restaurant {city}")
+    elif location_text:
+        queries.append(f"{name}, {location_text}")
+    return list(dict.fromkeys(queries))   # dedupe, keep order
+
+
+def arcgis(query: str, timeout: int = 25) -> list[dict]:
+    url = ARCGIS + "?" + urllib.parse.urlencode({
+        "SingleLine": query, "f": "json", "maxLocations": 3,
+        "outFields": "Match_addr,Place_addr,Addr_type,City",
+    })
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
+        return (json.load(r) or {}).get("candidates") or []
+
+
+def evaluate(cand: dict, name: str) -> dict | None:
+    """Turn one ArcGIS candidate into a resolution, or None to reject it."""
+    attrs = cand.get("attributes") or {}
+    addr_type = attrs.get("Addr_type") or ""
+    if addr_type in CENTROID_TYPES:
+        return None                      # a centroid is not a resolution
+    precision = PRECISE_TYPES.get(addr_type)
+    if precision is None:
+        return None                      # unfamiliar type: decline rather than guess
+    score = float(cand.get("score") or 0)
+    if score < MIN_SCORE:
+        return None
+
+    loc = cand.get("location") or {}
+    # ArcGIS returns x=longitude, y=latitude. Swapping them is the classic bug
+    # and it silently puts Los Angeles in Antarctica, so assert rather than trust.
+    lat, lon = float(loc.get("y", 0)), float(loc.get("x", 0))
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    if lat == 0 and lon == 0:
+        return None                      # null island
+
+    matched = attrs.get("Match_addr") or cand.get("address") or ""
+    # The matched name is the first comma-part of Match_addr for a POI hit.
+    matched_name = matched.split(",")[0].strip()
+    return {
+        "lat": lat, "lon": lon,
+        "street_address": attrs.get("Place_addr") or matched,
+        "display_name": matched_name or None,
+        "city": attrs.get("City") or None,
+        "precision": precision,
+        "match_score": score,
+        # NAME_DIFFERS is a needs-review bucket, not a verdict. The token
+        # guard cannot separate "transcription garble, right restaurant"
+        # ("melewa" -> Mei Lai Wah) from "wrong business entirely" ("Vito's
+        # Tacos" -> Tito's Tacos); both are simply non-overlapping names.
+        # Rejecting outright would throw away the garbled-name corrections
+        # that are half the point of geocoding, so these are kept WITH
+        # coordinates and flagged -- auditable, and drawable as
+        # lower-confidence. Review them before trusting a pin.
+        "flag": None if names_agree(name, matched_name) else "NAME_DIFFERS",
+    }
+
+
+def resolve(name: str, location_text: str | None, city: str | None,
+            sleep: float = 1.1, anchors: dict | None = None) -> dict:
+    """Resolve one place. Never raises for a bad match -- records why instead."""
+    if not city:
+        # Without a city there is nothing to verify an answer against, and an
+        # unverifiable answer is how you get a confidently wrong pin: "Taco
+        # Bell" with no branch returns a real store at score 100 somewhere
+        # arbitrary, and a bare street fragment like "Marlborough Ave, 4000"
+        # matches a real Marlborough Ave two thousand miles away. Both looked
+        # like data in testing. Decline before asking.
+        return {"flag": "AMBIGUOUS", "precision": "none", "query": None}
+
+    anchors = {} if anchors is None else anchors
+    anchor = city_anchor(city, anchors)
+
+    best_seen = 0.0
+    for i, query in enumerate(build_queries(name, location_text, city)):
+        if i:
+            time.sleep(sleep)
+        try:
+            candidates = arcgis(query)
+        except Exception as e:
+            return {"flag": "NOT_FOUND", "precision": "none", "query": query,
+                    "error": str(e)[:200]}
+        for cand in candidates:
+            best_seen = max(best_seen, float(cand.get("score") or 0))
+            got = evaluate(cand, name)
+            if not got:
+                continue
+            # The match must be in the city we asked about. A high score on
+            # the right name in the wrong metro is still the wrong restaurant.
+            if anchor and km(anchor[0], anchor[1], got["lat"], got["lon"]) > RADIUS_KM:
+                continue
+            got["query"] = query
+            got["source"] = "arcgis"
+            return got
+    # Distinguish "the geocoder had nothing" from "it had something we refused".
+    return {"flag": "LOW_SCORE" if best_seen else "NOT_FOUND",
+            "precision": "none", "query": query, "match_score": best_seen or None}
