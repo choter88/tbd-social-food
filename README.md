@@ -266,12 +266,22 @@ never harvested, do the deep pass once by hand instead:
 ingest collect somenewhandle --limit 200 >> urls.txt && ingest batch urls.txt
 ```
 
-**Adding creators.** Edit `creators.txt`, commit, and push. The scheduled run
-does `git pull` first, so the mini picks up the new handle on its next pass —
-no need to log into it at all.
+**Adding creators.** One command from any machine:
 
 ```bash
-echo somenewhandle >> creators.txt && git commit -am "add somenewhandle" && git push
+ingest add somenewhandle anotherhandle
+```
+
+It appends to `creators.txt`, skips handles already listed (reporting how
+many of their reels you already have), then commits and pushes. The
+scheduled run does `git pull` first, so the collecting machine picks them up
+on its next pass — no need to log into it at all. `--no-push` updates the
+file only.
+
+To harvest a new creator right away instead of waiting for the schedule:
+
+```bash
+ingest collect somenewhandle >> urls.txt && ingest batch urls.txt
 ```
 
 **Installing the schedule** (on the machine that will run it):

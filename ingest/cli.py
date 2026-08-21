@@ -5,6 +5,7 @@ import csv
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 from datetime import datetime, timezone
@@ -331,6 +332,59 @@ def cmd_export_lists(conn) -> None:
           file=sys.stderr)
 
 
+def cmd_add(conn, handles: list[str], push: bool) -> None:
+    """Add creators to creators.txt and share them with the other machine.
+
+    The scheduled run does a `git pull` first, so committing and pushing is
+    how a handle reaches the machine that actually does the collecting —
+    which means adding a creator never requires logging into that machine.
+    """
+    path = Path("creators.txt")
+    existing_lines = path.read_text().splitlines() if path.exists() else []
+    existing = {h.strip().lstrip("@").lower() for h in existing_lines
+                if h.strip() and not h.strip().startswith("#")}
+
+    added, skipped = [], []
+    for raw in handles:
+        h = raw.strip().lstrip("@")
+        if not h:
+            continue
+        (skipped if h.lower() in existing else added).append(h)
+        existing.add(h.lower())
+
+    for h in skipped:
+        state = db.creator_state(conn, h)
+        seen = f", {state['total_found']} reels already" if state else ""
+        print(f"already listed: @{h}{seen}", file=sys.stderr)
+    if not added:
+        return
+
+    with path.open("a") as f:
+        for h in added:
+            f.write(h + "\n")
+    for h in added:
+        never = db.creator_state(conn, h) is None
+        print(f"added @{h}" + (" (first run will take the newest 200 reels)"
+                               if never else " (already have some of their reels)"))
+
+    if not push:
+        return
+    # Non-fatal: the handle is in creators.txt either way, it just has not
+    # reached the other machine yet.
+    msg = "add " + ", ".join(added)
+    for cmd in (["git", "add", "creators.txt"],
+                ["git", "commit", "-q", "-m", msg],
+                ["git", "push", "-q"]):
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode:
+            print(f"git step failed ({' '.join(cmd)}): "
+                  f"{(r.stderr or r.stdout).strip()[:200]}\n"
+                  "creators.txt is updated locally — commit and push by hand "
+                  "so the collecting machine sees it.", file=sys.stderr)
+            return
+    print(f"pushed — the next scheduled run will pick up {len(added)} new creator(s)")
+
+
 def cmd_collect(conn, handles: list[str], from_file: str | None,
                 limit: int | None, browser: str | None) -> None:
     """Print reel URLs for each creator, with a # comment naming each one.
@@ -450,6 +504,13 @@ def main() -> None:
                         "content_type existed are NULL and match no filter — "
                         "run reextract to classify them")
 
+    p = sub.add_parser("add",
+                       help="add creator handles to creators.txt, then commit "
+                            "and push so the collecting machine picks them up")
+    p.add_argument("handles", nargs="+", help="Instagram usernames, without the @")
+    p.add_argument("--no-push", action="store_true",
+                   help="update creators.txt but don't commit or push")
+
     p = sub.add_parser("collect",
                        help="scroll creators' reels tabs in a real browser and "
                             "print every reel URL (use: ingest collect handle "
@@ -489,6 +550,8 @@ def main() -> None:
             cmd_export_lists(conn)
         elif args.cmd == "export-json":
             cmd_export_json(conn, args.types)
+        elif args.cmd == "add":
+            cmd_add(conn, args.handles, not args.no_push)
         elif args.cmd == "collect":
             cmd_collect(conn, args.handles, args.from_file, args.limit,
                         args.browser)
