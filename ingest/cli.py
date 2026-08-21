@@ -94,11 +94,11 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
 def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
     lines = Path(path).read_text().splitlines()
     urls = [u.strip() for u in lines if u.strip() and not u.strip().startswith("#")]
-    fetched = 0
+    fetched = skipped = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)
         if not force and sc and db.post_ok(conn, sc):
-            print(f"skip (already ok): {url}")
+            skipped += 1
             continue
         if fetched:
             # Randomized delay between Instagram fetches — only between
@@ -113,7 +113,37 @@ def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
                 time.sleep(delay)
         fetched += 1
         process_url(conn, url, browser)
-    print(f"done: {fetched} processed, {len(urls) - fetched} skipped")
+    print(f"done: {fetched} processed, {skipped} skipped")
+    prune_batch_file(conn, path)
+
+
+def prune_batch_file(conn, path: str) -> None:
+    """Drop lines whose reel is now `ok` from a URL file.
+
+    Without this, a file fed by `ingest collect >> urls.txt` over many runs
+    only ever grows, and every future `batch` has to re-check an ever-longer
+    list of reels it already finished — all of it now permanently recorded
+    in reels.db anyway, so the file doesn't need to remember it too. Comment
+    lines are left alone as a readable history of what was collected when;
+    only finished URL lines are dropped, so a still-failing reel survives
+    for the next retry.
+    """
+    lines = Path(path).read_text().splitlines()
+    kept, removed = [], 0
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#"):
+            kept.append(line)
+            continue
+        sc = fetch.parse_shortcode(s)
+        if sc and db.post_ok(conn, sc):
+            removed += 1
+            continue
+        kept.append(line)
+    if removed:
+        Path(path).write_text("\n".join(kept) + "\n")
+        print(f"removed {removed} finished urls from {path} "
+              f"(kept: pending/failed reels + comment history)")
 
 
 def cmd_reextract(conn, post_id: int | None) -> None:
