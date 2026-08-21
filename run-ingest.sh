@@ -20,8 +20,8 @@ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
 # win over .env. Override by exporting before calling this script.
 export BATCH_SLEEP_MIN="${BATCH_SLEEP_MIN:-8}"
 export BATCH_SLEEP_MAX="${BATCH_SLEEP_MAX:-12}"
-export COLLECT_PAUSE_MIN="${COLLECT_PAUSE_MIN:-30}"
-export COLLECT_PAUSE_MAX="${COLLECT_PAUSE_MAX:-90}"
+export COLLECT_PAUSE_MIN="${COLLECT_PAUSE_MIN:-8}"
+export COLLECT_PAUSE_MAX="${COLLECT_PAUSE_MAX:-12}"
 export PYTHONUNBUFFERED=1
 
 echo "=== $(date '+%F %T') starting ==="
