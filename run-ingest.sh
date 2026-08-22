@@ -24,6 +24,14 @@ export COLLECT_PAUSE_MIN="${COLLECT_PAUSE_MIN:-8}"
 export COLLECT_PAUSE_MAX="${COLLECT_PAUSE_MAX:-12}"
 export PYTHONUNBUFFERED=1
 
+# Hold sleep off for as long as this script runs. Without it the machine can
+# doze mid-run and the job looks hung rather than paused -- and on a headless
+# box that is easy to trigger, because a screen-sharing session counts as
+# user activity and disconnecting it starts the idle timer. `-w $$` ties the
+# assertion to this script's lifetime, so it releases on exit either way.
+caffeinate -dimsu -w $$ &
+echo "$(date '+%F %T') holding sleep off for the duration of this run"
+
 echo "=== $(date '+%F %T') starting ==="
 
 # Pick up creators.txt changes pushed from another machine. Non-fatal: a
