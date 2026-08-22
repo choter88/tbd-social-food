@@ -131,6 +131,10 @@ ingest prune
 # and Sheets splits the columns automatically
 ingest export | pbcopy
 
+# geocoded places as TSV, in the shape the nomnom prototype's export_db.py
+# already reads (geo_resolved.tsv and friends)
+ingest export-places > geo.tsv
+
 # JSON export. Defaults to the food-related content types
 # (restaurant_review, fast_food, grocery_find) — home_cooking and other
 # are left out unless you ask for them.

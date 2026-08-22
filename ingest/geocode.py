@@ -179,12 +179,18 @@ def evaluate(cand: dict, name: str) -> dict | None:
         return None                      # null island
 
     matched = attrs.get("Match_addr") or cand.get("address") or ""
-    # The matched name is the first comma-part of Match_addr for a POI hit.
-    matched_name = matched.split(",")[0].strip()
+    # Match_addr holds a BUSINESS NAME only for a POI hit. For an address
+    # match it holds the address itself, so taking it as a name gives you
+    # "Langer's Deli" -> "704 S Alvarado St": a corrected name that is not a
+    # name, and a spurious NAME_DIFFERS because an address shares no words
+    # with a restaurant. An address match still gives good coordinates; it
+    # just has no opinion about the name, so it offers neither.
+    is_poi = addr_type == "POI"
+    matched_name = matched.split(",")[0].strip() if is_poi else None
     return {
         "lat": lat, "lon": lon,
         "street_address": attrs.get("Place_addr") or matched,
-        "display_name": matched_name or None,
+        "display_name": matched_name,
         "city": attrs.get("City") or None,
         "precision": precision,
         "match_score": score,
@@ -196,7 +202,8 @@ def evaluate(cand: dict, name: str) -> dict | None:
         # that are half the point of geocoding, so these are kept WITH
         # coordinates and flagged -- auditable, and drawable as
         # lower-confidence. Review them before trusting a pin.
-        "flag": None if names_agree(name, matched_name) else "NAME_DIFFERS",
+        "flag": None if (matched_name is None or names_agree(name, matched_name))
+                else "NAME_DIFFERS",
     }
 
 

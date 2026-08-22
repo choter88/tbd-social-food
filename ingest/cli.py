@@ -585,6 +585,41 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool) -> None:
     print(f"\nfreed {freed / 1e9:.2f} GB of {before_all / 1e9:.1f} GB")
 
 
+def cmd_export_places(conn) -> None:
+    """Geocoded places as TSV, in the shape the nomnom prototype's
+    export_db.py already reads (geo_resolved.tsv and friends).
+
+    Columns and `note` vocabulary match theirs deliberately, so this drops
+    into that pipeline without a reader change. The key is the normalized
+    NAME ONLY, not our name+city, because that is what their resolve() looks
+    up -- which means two same-named restaurants in different cities collide,
+    exactly as they do in their existing files. tel/web are appended as extra
+    columns; a DictReader ignores what it doesn't ask for.
+    """
+    rows = conn.execute(
+        """SELECT place_key, name, display_name, street_address, city, lat, lon,
+                  match_score, flag, tel, web
+             FROM places ORDER BY place_key""").fetchall()
+    if not rows:
+        print("no places yet — run `ingest geocode` first", file=sys.stderr)
+        return
+    out = csv.writer(sys.stdout, delimiter="\t")
+    out.writerow(["key", "resolved_name", "street_address", "city", "lat", "lon",
+                  "score", "note", "tel", "web"])
+    for r in rows:
+        # their key is the normalized name alone; ours is "name|city"
+        key = (r["place_key"] or "").split("|")[0]
+        out.writerow([
+            key, r["display_name"] or r["name"] or "", r["street_address"] or "",
+            r["city"] or "", r["lat"] if r["lat"] is not None else "",
+            r["lon"] if r["lon"] is not None else "",
+            f"{r['match_score']:.2f}" if r["match_score"] is not None else "",
+            r["flag"] or "", r["tel"] or "", r["web"] or "",
+        ])
+    got = sum(1 for r in rows if r["lat"] is not None)
+    print(f"{len(rows)} places, {got} with coordinates", file=sys.stderr)
+
+
 def cmd_status(conn) -> None:
     total = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
     print(f"posts: {total}")
@@ -663,6 +698,10 @@ def main() -> None:
                    help="TSV for the validation tracker's T1c_Lists tab "
                         "(use: ingest export-lists | pbcopy, then paste into the sheet)")
 
+    sub.add_parser("export-places",
+                   help="geocoded places as TSV in the nomnom prototype's "
+                        "geo_resolved.tsv shape (use: ingest export-places > geo.tsv)")
+
     p = sub.add_parser("export-json",
                        help="full dataset as JSON, one object per restaurant "
                             "mention (use: ingest export-json > demo.json)")
@@ -723,6 +762,8 @@ def main() -> None:
             cmd_export_verdicts(conn)
         elif args.cmd == "export-lists":
             cmd_export_lists(conn)
+        elif args.cmd == "export-places":
+            cmd_export_places(conn)
         elif args.cmd == "export-json":
             cmd_export_json(conn, args.types)
         elif args.cmd == "add":
