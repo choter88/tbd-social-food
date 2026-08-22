@@ -48,6 +48,14 @@ ingest collect --from creators.txt >> urls.txt
 echo "--- processing ---"
 ingest batch urls.txt
 
+# New downloads are re-encoded during fetch, so this is only a safety net:
+# it catches anything downloaded before that existed, plus the occasional
+# reel whose encode failed at fetch time and would otherwise stay oversized
+# forever (a finished reel is never re-fetched). A no-op once everything is
+# small -- it just checks heights.
+echo "--- shrinking oversized videos ---"
+ingest shrink
+
 # Both of these only touch places that are not already resolved, so a night
 # with no new restaurants costs nothing. Both commit per place and skip what
 # is done, so an interrupted run just picks up where it stopped next time.
