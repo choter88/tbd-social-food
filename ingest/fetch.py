@@ -45,9 +45,13 @@ def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
         # separately. We keep the video because extraction reads on-screen
         # text from sampled frames.
         "format": "bv*+ba/b",
-        # Cap at 1080p: frames get downscaled to 800px for extraction anyway,
-        # so higher resolutions only cost disk (a 3-min reel dropped ~72MB -> ~25MB).
-        "format_sort": ["res:1080"],
+        # Ask for something close to STORE_HEIGHT rather than 1080p. Frames
+        # are downscaled to 800px for extraction anyway, so a bigger source
+        # only costs bandwidth, disk, and a re-encode. format_sort prefers
+        # the CLOSEST available resolution rather than requiring a match, so
+        # a creator who only publishes 1080p still works -- shrink() then
+        # handles it, as it did for everything before this.
+        "format_sort": [f"res:{STORE_HEIGHT}"],
         "merge_output_format": "mp4",
         "outtmpl": str(MEDIA_DIR / "%(id)s.%(ext)s"),
         "cookiesfrombrowser": (browser,),

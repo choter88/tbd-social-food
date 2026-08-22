@@ -263,9 +263,12 @@ Things to know:
 - **WAVs are deleted once transcribed.** They're only whisper's input; the
   transcript lives in SQLite afterwards and ffmpeg can rebuild the audio
   from the video if needed. `ingest prune` sweeps any left by older runs.
-- **Videos are re-encoded to 800px tall on download** — the height
-  `sample_frames()` downscales to anyway, so the extra pixels were disk cost
-  nothing ever read. Measured at about a 73% saving (one reel went 75.7 MB ->
+- **Videos are stored at 800px tall** — the height `sample_frames()`
+  downscales to anyway, so anything larger is disk cost nothing ever reads.
+  Downloads now ask Instagram for a source near that height rather than
+  1080p (`format_sort: res:800`), which skips the re-encode entirely when a
+  smaller format exists. When it doesn't, `shrink()` re-encodes as before;
+  it skips anything already at or below 800px, so the two never fight. Measured at about a 73% saving (one reel went 75.7 MB ->
   10.7 MB) for ~2s of CPU. Resolution is the dial that matters: dropping
   30fps to 10fps saves only 19%, because a codec already stores
   near-identical intermediate frames almost for free. Verified on the
