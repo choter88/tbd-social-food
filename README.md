@@ -147,7 +147,7 @@ ingest collect handle1 handle2 handle3 >> urls.txt
 ingest collect --from creators.txt >> urls.txt
 
 # how deep it scrolls is decided per creator, so no --limit is needed:
-#   never harvested -> the newest 200 reels
+#   never harvested -> the newest 100 reels
 #   harvested before -> stops as soon as it reaches reels already ingested
 # --limit forces a fixed count and overrides both.
 ingest collect somehandle --limit 500 >> urls.txt
@@ -167,7 +167,7 @@ soon as *that creator* finishes, not once at the end of the whole
 through only loses whatever the current creator was still scrolling, not
 everyone already done.
 
-Incremental mode is still bounded by `FIRST_RUN_LIMIT` (200), not truly
+Incremental mode is still bounded by `FIRST_RUN_LIMIT` (100), not truly
 unbounded, on purpose: catch-up depends on this creator's previously
 collected reels having actually made it into `posts` (i.e. a `batch` run
 reached them). If a run collects a creator's URLs but gets interrupted

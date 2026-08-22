@@ -48,7 +48,7 @@ IDLE_ROUNDS = 8
 KNOWN_RUN_TO_STOP = 8
 
 # How many recent reels to take from a creator we have never harvested.
-FIRST_RUN_LIMIT = 200
+FIRST_RUN_LIMIT = 100
 
 
 def browser_cookies(browser: str) -> list[dict]:
