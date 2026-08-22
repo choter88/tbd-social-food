@@ -552,6 +552,39 @@ def cmd_contacts(conn, limit: int | None, sleep: float) -> None:
     print(f"\n{found} of {len(todo)} matched (sparse is the guards working)")
 
 
+def cmd_shrink(conn, limit: int | None, dry_run: bool) -> None:
+    """Re-encode already-downloaded videos down to the stored height.
+
+    New downloads are shrunk during fetch; this is the one-time catch-up for
+    everything fetched before that existed. Safe to interrupt -- each video
+    is replaced only after its re-encode succeeds, and anything already at
+    the target height is skipped, so a rerun resumes rather than redoes.
+    """
+    videos = sorted(fetch.MEDIA_DIR.glob("*.mp4"))
+    todo = [v for v in videos if fetch.height_of(v) > fetch.STORE_HEIGHT]
+    if limit:
+        todo = todo[:limit]
+    if not todo:
+        print(f"nothing to shrink — all {len(videos)} videos are already "
+              f"{fetch.STORE_HEIGHT}px or smaller")
+        return
+    before_all = sum(v.stat().st_size for v in todo)
+    print(f"{len(todo)} of {len(videos)} videos above {fetch.STORE_HEIGHT}px "
+          f"({before_all / 1e9:.1f} GB)")
+    if dry_run:
+        print("dry run — rerun without --dry-run to re-encode")
+        return
+    freed = 0
+    for i, v in enumerate(todo, 1):
+        before = v.stat().st_size
+        fetch.shrink(v)
+        saved = before - v.stat().st_size
+        freed += saved
+        if i % 25 == 0 or i == len(todo):
+            print(f"  [{i}/{len(todo)}] {freed / 1e9:.2f} GB freed so far", flush=True)
+    print(f"\nfreed {freed / 1e9:.2f} GB of {before_all / 1e9:.1f} GB")
+
+
 def cmd_status(conn) -> None:
     total = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
     print(f"posts: {total}")
@@ -604,6 +637,13 @@ def main() -> None:
     p.add_argument("--limit", type=int, help="only do the first N")
     p.add_argument("--sleep", type=float, default=1.05,
                    help="seconds between requests; Nominatim's policy is 1/sec")
+
+    p = sub.add_parser("shrink",
+                       help="re-encode already-downloaded videos to the stored "
+                            "height (new ones are shrunk at fetch time)")
+    p.add_argument("--limit", type=int, help="only do the first N")
+    p.add_argument("--dry-run", action="store_true",
+                   help="report how much is oversized without re-encoding")
 
     p = sub.add_parser("prune",
                        help="delete transcribed reels' .wav files (whisper "
@@ -673,6 +713,8 @@ def main() -> None:
             cmd_geocode(conn, args.limit, args.redo, args.sleep)
         elif args.cmd == "contacts":
             cmd_contacts(conn, args.limit, args.sleep)
+        elif args.cmd == "shrink":
+            cmd_shrink(conn, args.limit, args.dry_run)
         elif args.cmd == "prune":
             cmd_prune(conn, args.dry_run)
         elif args.cmd == "export":

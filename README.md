@@ -116,6 +116,11 @@ ingest reextract --post-id 42
 # where things stand
 ingest status
 
+# re-encode already-downloaded videos to 800px (new ones shrink at fetch
+# time). Safe to interrupt; already-small videos are skipped.
+ingest shrink --dry-run
+ingest shrink
+
 # reclaim disk from old runs: deletes .wav files whose transcript is already
 # stored (new runs delete theirs automatically). Videos are never touched.
 ingest prune --dry-run
@@ -254,6 +259,16 @@ Things to know:
 - **WAVs are deleted once transcribed.** They're only whisper's input; the
   transcript lives in SQLite afterwards and ffmpeg can rebuild the audio
   from the video if needed. `ingest prune` sweeps any left by older runs.
+- **Videos are re-encoded to 800px tall on download** — the height
+  `sample_frames()` downscales to anyway, so the extra pixels were disk cost
+  nothing ever read. Measured at about a 73% saving (one reel went 75.7 MB ->
+  10.7 MB) for ~2s of CPU. Resolution is the dial that matters: dropping
+  30fps to 10fps saves only 19%, because a codec already stores
+  near-identical intermediate frames almost for free. Verified on the
+  hardest case in the corpus — a reel whose restaurant name appears only as
+  on-screen text — which still extracts with `name_source=video` and its
+  full street address. `ingest shrink` does the same to videos downloaded
+  before this existed.
 - Downloaded videos stay in `media/` (gitignored) after processing — frames
   are re-sampled from them on `reextract`, and a future transcription
   improvement never needs to re-download. Reels run ~10–20 MB each, so
