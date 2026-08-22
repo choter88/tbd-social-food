@@ -632,6 +632,49 @@ def cmd_status(conn) -> None:
     ok = conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'ok'").fetchone()[0]
     print(f"extraction coverage: {covered} of {ok} ok posts have at least one extraction")
 
+    # Geocoding and contacts are pipeline stages now, so status should say
+    # how far along they are -- "what is ready to publish" is mostly this.
+    todo = len(db.places_to_geocode(conn))
+    done = conn.execute("SELECT COUNT(*) FROM places").fetchone()[0]
+    got = conn.execute("SELECT COUNT(*) FROM places WHERE lat IS NOT NULL").fetchone()[0]
+    print(f"\nplaces: {done + todo} distinct restaurants")
+    print(f"  geocoded:     {got}")
+    if got:
+        prec = ", ".join(f"{r[0]} {r[1]}" for r in conn.execute(
+            "SELECT precision, COUNT(*) FROM places WHERE lat IS NOT NULL "
+            "GROUP BY precision ORDER BY 2 DESC"))
+        print(f"                ({prec})")
+    for flag, n in conn.execute(
+            "SELECT flag, COUNT(*) FROM places WHERE lat IS NULL AND flag IS NOT NULL "
+            "GROUP BY flag ORDER BY 2 DESC"):
+        print(f"  {flag + ':':<13} {n}")
+    print(f"  not yet tried: {todo}   <- `ingest geocode` covers these")
+
+    eligible = conn.execute(
+        "SELECT COUNT(*) FROM places WHERE lat IS NOT NULL "
+        "AND precision IN ('poi','rooftop') AND street_address != ''").fetchone()[0]
+    looked = conn.execute(
+        "SELECT COUNT(*) FROM places WHERE contacts_at IS NOT NULL").fetchone()[0]
+    withc = conn.execute(
+        "SELECT COUNT(*) FROM places WHERE tel != '' OR web != ''").fetchone()[0]
+    print(f"contacts: {looked} of {eligible} exact-address places looked up, "
+          f"{withc} have details")
+
+    # The number that actually answers "how much of the demo is real": how
+    # many reviews point at a restaurant we can put on a map.
+    mapped = conn.execute(
+        """SELECT COUNT(*) FROM mentions m
+             JOIN extractions e ON e.id = m.extraction_id
+             JOIN places p ON p.place_key =
+                  lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)
+              AND p.lat IS NOT NULL""").fetchone()[0]
+    total_m = conn.execute(
+        """SELECT COUNT(*) FROM mentions m JOIN extractions e ON e.id = m.extraction_id
+            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)"""
+    ).fetchone()[0]
+    print(f"\nmap-ready: {mapped} of {total_m} mentions point at a geocoded place")
+
 
 def main() -> None:
     load_dotenv()  # pulls ANTHROPIC_API_KEY from .env
