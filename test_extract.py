@@ -160,6 +160,17 @@ def main() -> None:
     assert names_agree("Joe\'s Pizza", "Joe\'s Pizza NY")
     assert not names_agree("Vito\'s Tacos", "Tito\'s Tacos")   # the bad-match case
 
+    # pacing: right-skewed, in-band most of the time, with a real long tail
+    from ingest.pace import jitter
+    ds = [jitter(8, 12) for _ in range(4000)]
+    assert all(d >= 8 for d in ds)                     # never faster than the floor
+    inband = [d for d in ds if d <= 12]
+    assert 0.85 < len(inband) / len(ds) < 0.95         # long breaks are occasional
+    assert max(ds) > 20                                # ...but they really happen
+    mid = (8 + 12) / 2
+    assert sum(d < mid for d in inband) / len(inband) > 0.6   # skewed low, not flat
+    assert jitter(12, 8) >= 8                          # swapped bounds still sane
+
     print("all checks passed")
 
 

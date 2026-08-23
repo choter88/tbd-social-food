@@ -13,7 +13,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import collect, contacts, db, extract, fetch, geocode, transcribe
+from . import collect, contacts, db, extract, fetch, geocode, pace, transcribe
 
 
 def now_iso() -> str:
@@ -116,7 +116,7 @@ def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
             # is still lower-risk than back-to-back requests.
             lo = float(os.environ.get("BATCH_SLEEP_MIN", "3"))
             hi = float(os.environ.get("BATCH_SLEEP_MAX", "5"))
-            delay = random.uniform(lo, hi)
+            delay = pace.jitter(lo, hi)
             if delay >= 0.5:  # a "sleeping 0s" line per reel is just log noise
                 print(f"   sleeping {delay:.0f}s")
                 time.sleep(delay)
@@ -466,6 +466,11 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
             # limit at all. FIRST_RUN_LIMIT as a safety net costs nothing in
             # the normal case, where catch-up ends things almost immediately.
             plan.append((h, collect.FIRST_RUN_LIMIT))
+    # Walk the roster in a different order every night. Visiting 40 profiles
+    # in the same sequence at the same hour is a signature on its own, and a
+    # run cut short then always stops on the same tail of the list -- this
+    # spreads that loss around instead.
+    random.shuffle(plan)
     for h, lim in plan:
         kind = ("first run" if h in fresh else
                 "explicit limit" if limit is not None else "incremental")

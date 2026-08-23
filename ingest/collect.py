@@ -23,6 +23,8 @@ import re
 import sys
 from pathlib import Path
 
+from . import pace
+
 PROFILE_DIR = Path(".pw-profile")
 
 # Match on the href shape anywhere on the page rather than on Instagram's
@@ -175,8 +177,19 @@ def scroll_profile(page, handle: str, limit: int | None, wait: int,
         # step to ~2-3 grid rows (a reel tile runs ~570px tall) — the grid
         # is virtualized, so a longer jump can scroll past rows that were
         # never in the DOM at sample time, losing them silently.
-        page.mouse.wheel(0, random.uniform(1200, 1900))
-        page.wait_for_timeout(random.uniform(1200, 2500))
+        step = random.uniform(1200, 1900)
+        if random.random() < 0.2:
+            # People overshoot and scroll back. Do it inside one round and
+            # add the distance back onto the step: a round that ends higher
+            # than it started shows no new tiles, which the idle counter
+            # would read as an exhausted profile and quietly cut the scroll
+            # short.
+            back = random.uniform(200, 500)
+            page.mouse.wheel(0, -back)
+            page.wait_for_timeout(random.uniform(300, 900))
+            step += back
+        page.mouse.wheel(0, step)
+        page.wait_for_timeout(pace.jitter(1.2, 2.5) * 1000)
 
     # Say which way the loop ended: hitting the cap means there is more to
     # get with a bigger --limit; going idle means either the catalog ran out
@@ -239,7 +252,7 @@ def collect(plan: list[tuple], browser: str | None = None,
                 # pattern, heavier than fetching individual reels.
                 lo = float(os.environ.get("COLLECT_PAUSE_MIN", "2"))
                 hi = float(os.environ.get("COLLECT_PAUSE_MAX", "8"))
-                pause = random.uniform(lo, hi)
+                pause = pace.jitter(lo, hi)
                 print(f"pausing {pause:.0f}s before the next creator",
                       file=sys.stderr)
                 page.wait_for_timeout(pause * 1000)
