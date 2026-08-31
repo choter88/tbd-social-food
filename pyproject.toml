@@ -12,6 +12,11 @@ dependencies = [
     "anthropic",
     "python-dotenv",
     "playwright",  # ingest collect: scroll-and-collect a creator's reel URLs
+    # TLS impersonation backend for yt-dlp. Upper bound is yt-dlp's, not
+    # ours: it rejects 0.16+ outright. Optional at runtime (fetch.py falls
+    # back to an un-impersonated request), pinned here so a fresh install
+    # does not silently land on a version yt-dlp refuses to load.
+    "curl_cffi>=0.10,<0.16",
 ]
 
 [project.scripts]

@@ -7,11 +7,56 @@ can read on-screen text — restaurant names are often shown only as a video
 overlay, never spoken or captioned.
 """
 
+import functools
+import platform
 import re
 import subprocess
 from pathlib import Path
 
 from yt_dlp import YoutubeDL
+
+# TLS impersonation. Without it yt-dlp makes a plainly-Python request: its
+# handshake fingerprint says "not a browser" no matter whose cookies it
+# carries. The backend is curl_cffi, which is optional and version-pinned by
+# yt-dlp (0.10.x-0.15.x), so this stays a soft dependency -- the mini pulls
+# this code before it has the package, and a missing backend must not turn
+# every fetch into an error.
+try:
+    from yt_dlp.networking import _curlcffi as _  # noqa: F401  (raises if unusable)
+    from yt_dlp.networking.impersonate import ImpersonateTarget
+    CAN_IMPERSONATE = True
+except ImportError:
+    CAN_IMPERSONATE = False
+
+# Keyed off the cookie source's name on purpose: handing over Safari's
+# cookies inside Chrome's handshake is itself a mismatch worth avoiding.
+# Anything else (brave, chromium, ...) simply doesn't impersonate.
+IMPERSONATE_BROWSERS = {"safari", "chrome", "firefox", "edge"}
+
+
+@functools.lru_cache(maxsize=4)
+def impersonate_target(browser: str):
+    """Newest build of `browser` that matches this machine, or None.
+
+    Left to itself yt-dlp takes the FIRST target matching a spec, which for
+    "safari" is an iPhone and for "safari on macos" is Safari 15 on macOS 11
+    -- both contradict the cookies and the User-Agent riding along with them,
+    which is the opposite of the point. Narrow to the running macOS and take
+    the highest version, falling back if curl_cffi has nothing that close.
+    """
+    if not CAN_IMPERSONATE or browser not in IMPERSONATE_BROWSERS:
+        return None
+    # Empty on some machines (the mini reports no version at all), so it is
+    # a preference, never a requirement.
+    major = platform.mac_ver()[0].split(".")[0] or None
+    avail = [t for t, _ in YoutubeDL({"quiet": True})._get_available_impersonate_targets()]
+    for spec in (ImpersonateTarget(browser, os="macos", os_version=major),
+                 ImpersonateTarget(browser, os="macos"),
+                 ImpersonateTarget(browser)):
+        hits = [t for t in avail if spec in t]
+        if hits:
+            return max(hits, key=lambda t: [int(n) for n in re.findall(r"\d+", t.version or "0")])
+    return None
 
 MEDIA_DIR = Path("media")
 
@@ -61,6 +106,9 @@ def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
         # up stored in the posts.error column and make it unreadable.
         "no_color": True,
     }
+    target = impersonate_target(browser)
+    if target:
+        opts["impersonate"] = target
     with YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
         src = Path(ydl.prepare_filename(info))

@@ -171,6 +171,18 @@ def main() -> None:
     assert sum(d < mid for d in inband) / len(inband) > 0.6   # skewed low, not flat
     assert jitter(12, 8) >= 8                          # swapped bounds still sane
 
+    # impersonation: never a browser we have no target for, and when the
+    # backend is present, never a target that contradicts this machine
+    from ingest.fetch import CAN_IMPERSONATE, impersonate_target
+    assert impersonate_target("brave") is None       # not an impersonable client
+    if CAN_IMPERSONATE:
+        import platform
+        t = impersonate_target("safari")
+        assert t is not None and t.os == "macos"     # not the iPhone target
+        major = platform.mac_ver()[0].split(".")[0]
+        if major:
+            assert t.os_version == major             # not Safari 15 on macOS 11
+
     print("all checks passed")
 
 
