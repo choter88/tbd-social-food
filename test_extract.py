@@ -183,6 +183,23 @@ def main() -> None:
         if major:
             assert t.os_version == major             # not Safari 15 on macOS 11
 
+    # bout chunking: no duplicates (the caller drains the pool by
+    # membership), biased toward the bout's own finds, and it must always
+    # take something while the pool is non-empty or the run never ends
+    from ingest.cli import next_chunk
+    pool = [f"u{i}" for i in range(50)]
+    fresh = pool[:6]
+    for _ in range(200):
+        c = next_chunk(pool, fresh, 20)
+        assert len(c) == len(set(c))               # no url fetched twice
+        assert len(c) == 20 and set(c) <= set(pool)
+        assert len(set(c) & set(fresh)) == 6       # all 6, under the 20//2 cap
+    assert next_chunk([], [], 20) == []
+    small = ["a", "b"]
+    assert sorted(next_chunk(small, [], 20)) == small   # drains what is left
+    # a url can be in both lists; it must still appear once
+    assert len(next_chunk(["a"], ["a"], 20)) == 1
+
     print("all checks passed")
 
 

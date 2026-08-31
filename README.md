@@ -155,7 +155,22 @@ ingest collect --from creators.txt >> urls.txt
 #   harvested before -> stops as soon as it reaches reels already ingested
 # --limit forces a fixed count and overrides both.
 ingest collect somehandle --limit 500 >> urls.txt
+
+# collect and fetch interleaved, in short bouts, instead of as two long
+# phases -- this is what the scheduled run uses. A couple of profiles, then
+# a handful of their reels, browser opened and closed around each bout.
+ingest run --from creators.txt --urls urls.txt
 ```
+
+`collect` then `batch` has an obvious shape from the outside: forty profile
+scrolls back to back, then hours of nothing but downloads. Jitter inside a
+phase does not hide the boundary between phases, so `ingest run` alternates
+them. Half of each fetch chunk is drawn from the reels that bout just found
+(watching a profile and then watching its reels is a real pattern, and a
+purely random draw would erase it), the rest from the backlog. Everything
+durable still commits as it goes -- URLs appended and the watermark recorded
+per creator, posts per reel -- so a killed run loses only the bout in
+flight. `collect` and `batch` remain available and unchanged for one-offs.
 
 The per-creator state lives in the `creators` table (`handle`,
 `latest_shortcode` watermark, run counts). A profile grid is newest-first,

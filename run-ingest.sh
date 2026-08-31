@@ -50,13 +50,12 @@ git pull --quiet --ff-only 2>&1 || echo "git pull failed — using local creator
 
 source .venv/bin/activate || { echo "no .venv — see README setup"; exit 1; }
 
-# No --limit: collect decides per creator — newest 200 for one never
-# harvested, otherwise scroll only until it reaches reels already ingested.
-echo "--- collecting ---"
-ingest collect --from creators.txt >> urls.txt
-
-echo "--- processing ---"
-ingest batch urls.txt
+# Collecting and fetching interleave in short bouts rather than running as
+# two long phases -- see cmd_run. Depth is still decided per creator: newest
+# FIRST_RUN_LIMIT for one never harvested, otherwise only until the scroll
+# reaches reels already ingested.
+echo "--- collecting and fetching ---"
+ingest run --from creators.txt --urls urls.txt
 
 # New downloads are re-encoded during fetch, so this is only a safety net:
 # it catches anything downloaded before that existed, plus the occasional

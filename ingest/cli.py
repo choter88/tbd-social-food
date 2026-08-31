@@ -100,14 +100,11 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
     print(f"   ok: {summary or 'no restaurant identified'}")
 
 
-def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
-    lines = Path(path).read_text().splitlines()
-    urls = [u.strip() for u in lines if u.strip() and not u.strip().startswith("#")]
-    # urls.txt is grouped by creator in grid order, so processing it top to
-    # bottom downloads one creator's whole catalog newest-to-oldest, then the
-    # next -- a crawler's order. Shuffle the fetches; the file itself keeps
-    # its order (prune rewrites it from the original lines).
-    random.shuffle(urls)
+def fetch_urls(conn, urls: list[str], browser: str, force: bool = False) -> tuple[int, int]:
+    """Fetch each URL in order, pacing between actual downloads.
+
+    Shared by `batch` and `run`. Returns (fetched, skipped).
+    """
     fetched = skipped = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)
@@ -127,6 +124,34 @@ def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
                 time.sleep(delay)
         fetched += 1
         process_url(conn, url, browser)
+    return fetched, skipped
+
+
+def pending_urls(conn, path: str) -> list[str]:
+    """URLs in a batch file whose reel is not already ingested."""
+    if not Path(path).exists():
+        return []
+    lines = Path(path).read_text().splitlines()
+    urls = [u.strip() for u in lines if u.strip() and not u.strip().startswith("#")]
+    out, seen = [], set()
+    for u in urls:
+        sc = fetch.parse_shortcode(u)
+        if u in seen or (sc and db.post_ok(conn, sc)):
+            continue
+        seen.add(u)
+        out.append(u)
+    return out
+
+
+def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
+    lines = Path(path).read_text().splitlines()
+    urls = [u.strip() for u in lines if u.strip() and not u.strip().startswith("#")]
+    # urls.txt is grouped by creator in grid order, so processing it top to
+    # bottom downloads one creator's whole catalog newest-to-oldest, then the
+    # next -- a crawler's order. Shuffle the fetches; the file itself keeps
+    # its order (prune rewrites it from the original lines).
+    random.shuffle(urls)
+    fetched, skipped = fetch_urls(conn, urls, browser, force)
     print(f"done: {fetched} processed, {skipped} skipped")
     prune_batch_file(conn, path)
 
@@ -429,34 +454,19 @@ def cmd_add(conn, handles: list[str], push: bool) -> None:
     print(f"pushed — the next scheduled run will pick up {len(added)} new creator(s)")
 
 
-def cmd_collect(conn, handles: list[str], from_file: str | None,
-                limit: int | None, browser: str | None) -> None:
-    """Print reel URLs for each creator, with a # comment naming each one.
+def build_plan(conn, handles: list[str], limit: int | None) -> tuple[list[tuple], set]:
+    """(handle, how-many-to-scroll) per creator, plus the never-harvested set.
 
-    How deep to scroll is decided per creator, not globally: a handle we have
-    never harvested gets the newest FIRST_RUN_LIMIT reels, while one we have
-    seen before is scrolled only until it reaches reels already in the
-    database (see KNOWN_RUN_TO_STOP). An explicit --limit overrides both.
-
-    `batch` skips #-comment lines, so the annotated output can be appended
-    straight to urls.txt and stays readable months later.
+    Depth is decided per creator, not globally: a handle we have never
+    harvested gets the newest FIRST_RUN_LIMIT reels, one we have seen before
+    is scrolled only until it reaches reels already in the database (see
+    KNOWN_RUN_TO_STOP). An explicit --limit overrides both.
     """
-    if from_file:
-        lines = Path(from_file).read_text().splitlines()
-        handles += [h.strip().lstrip("@") for h in lines
-                    if h.strip() and not h.strip().startswith("#")]
-    handles = [h.lstrip("@") for h in handles]
-    if not handles:
-        print("no creators given — pass handles or --from a file", file=sys.stderr)
-        return
-
-    known = frozenset(db.known_shortcodes(conn))
     plan, fresh = [], set()
     for h in handles:
-        state = db.creator_state(conn, h)
         if limit is not None:
             plan.append((h, limit))          # explicit override wins
-        elif state is None:
+        elif db.creator_state(conn, h) is None:
             plan.append((h, collect.FIRST_RUN_LIMIT))
             fresh.add(h)
         else:
@@ -471,11 +481,41 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
             # limit at all. FIRST_RUN_LIMIT as a safety net costs nothing in
             # the normal case, where catch-up ends things almost immediately.
             plan.append((h, collect.FIRST_RUN_LIMIT))
+    return plan, fresh
+
+
+def read_handles(handles: list[str], from_file: str | None) -> list[str]:
+    if from_file:
+        lines = Path(from_file).read_text().splitlines()
+        handles = handles + [h.strip() for h in lines
+                             if h.strip() and not h.strip().startswith("#")]
+    return [h.lstrip("@") for h in handles]
+
+
+def cmd_collect(conn, handles: list[str], from_file: str | None,
+                limit: int | None, browser: str | None) -> None:
+    """Print reel URLs for each creator, with a # comment naming each one.
+
+    How deep to scroll is decided per creator, not globally: a handle we have
+    never harvested gets the newest FIRST_RUN_LIMIT reels, while one we have
+    seen before is scrolled only until it reaches reels already in the
+    database (see KNOWN_RUN_TO_STOP). An explicit --limit overrides both.
+
+    `batch` skips #-comment lines, so the annotated output can be appended
+    straight to urls.txt and stays readable months later.
+    """
+    handles = read_handles(handles, from_file)
+    if not handles:
+        print("no creators given — pass handles or --from a file", file=sys.stderr)
+        return
+
+    plan, fresh = build_plan(conn, handles, limit)
     # Walk the roster in a different order every night. Visiting 40 profiles
     # in the same sequence at the same hour is a signature on its own, and a
     # run cut short then always stops on the same tail of the list -- this
     # spreads that loss around instead.
     random.shuffle(plan)
+    known = frozenset(db.known_shortcodes(conn))
     for h, lim in plan:
         kind = ("first run" if h in fresh else
                 "explicit limit" if limit is not None else "incremental")
@@ -500,6 +540,102 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
     print(f"\n{total} new urls from {len(results)} creators", file=sys.stderr)
     for handle, err in errors.items():
         print(f"  failed: @{handle} — {err}", file=sys.stderr)
+
+
+def next_chunk(pool: list[str], just_found: list[str], n: int) -> list[str]:
+    """Up to `n` urls to fetch next, biased toward the bout's own discoveries.
+
+    Watching a profile and then watching some of its reels is what a person
+    actually does; drawing purely at random from the whole pool would erase
+    that correlation, which is a real pattern rather than a suspicious one.
+    So: up to half from what this bout just turned up, the rest from the
+    backlog. Never returns a duplicate, so the caller can drain `pool` by
+    membership.
+    """
+    fresh = [u for u in dict.fromkeys(just_found) if u in set(pool)]
+    chunk = random.sample(fresh, min(len(fresh), n // 2))
+    taken = set(chunk)
+    rest = [u for u in dict.fromkeys(pool) if u not in taken]
+    chunk += random.sample(rest, min(n - len(chunk), len(rest)))
+    random.shuffle(chunk)
+    return chunk
+
+
+def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
+    """Collect and fetch in alternating bouts rather than two long phases.
+
+    `collect` then `batch` produces an unmistakable shape: forty profile
+    scrolls back to back, then hours of nothing but downloads. No amount of
+    jitter inside a phase hides the boundary between the phases. A bout is
+    a couple of profiles followed by a handful of their reels, browser
+    opened and closed around it -- roughly what one person does in one
+    sitting, repeated.
+
+    Everything durable already survives interruption (URLs are appended and
+    the watermark recorded per creator, posts commit per reel), so a killed
+    run still loses only whatever bout was in flight.
+    """
+    BOUT_CREATORS = (2, 4)     # profiles scrolled per bout
+    BOUT_FETCHES = (15, 30)    # reels fetched per bout
+    BOUT_PAUSE = (30.0, 90.0)  # between bouts: the app gets closed for a bit
+
+    handles = read_handles([], from_file)
+    if not handles:
+        print(f"no creators in {from_file}", file=sys.stderr)
+        return
+    plan, fresh = build_plan(conn, handles, None)
+    random.shuffle(plan)
+    known = frozenset(db.known_shortcodes(conn))
+
+    # Anything collected on an earlier run but never fetched. Shuffled for
+    # the same reason batch shuffles: the file is grouped by creator.
+    pool = pending_urls(conn, path)
+    random.shuffle(pool)
+    print(f"{len(plan)} creators to visit, {len(pool)} urls already waiting",
+          file=sys.stderr)
+
+    urls_file = Path(path)
+    bout = fetched_total = 0
+    while plan or pool:
+        bout += 1
+        just_found: list[str] = []
+        group: list[tuple] = []
+        if plan:
+            k = random.randint(*BOUT_CREATORS)
+            group, plan = plan[:k], plan[k:]
+        print(f"\n--- bout {bout}: {len(group)} profile(s), "
+              f"{len(pool)} url(s) pooled ---", file=sys.stderr)
+
+        def flush(handle, urls, watermark, _found=just_found):
+            ts = now_iso()
+            if urls:
+                with urls_file.open("a") as fh:
+                    fh.write(f"# @{handle} — {len(urls)} reels collected {ts[:10]}\n")
+                    fh.write("".join(u + "\n" for u in urls))
+                _found.extend(urls)
+            db.record_creator_run(conn, handle, watermark, len(urls), ts)
+            print(f"@{handle}: {len(urls)} new", file=sys.stderr)
+
+        if group:
+            _, _, errors = collect.collect(group, browser, known, on_done=flush)
+            for handle, err in errors.items():
+                print(f"  failed: @{handle} — {err}", file=sys.stderr)
+            pool.extend(just_found)
+
+        chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
+        if chunk:
+            done, _ = fetch_urls(conn, chunk, browser)
+            fetched_total += done
+            taken = set(chunk)
+            pool = [u for u in pool if u not in taken]
+
+        if plan or pool:
+            nap = pace.jitter(*BOUT_PAUSE)
+            print(f"--- pausing {nap:.0f}s ---", file=sys.stderr)
+            time.sleep(nap)
+
+    print(f"\ndone: {bout} bouts, {fetched_total} reels fetched", file=sys.stderr)
+    prune_batch_file(conn, path)
 
 
 def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
@@ -765,6 +901,16 @@ def main() -> None:
                         "content_type existed are NULL and match no filter — "
                         "run reextract to classify them")
 
+    p = sub.add_parser("run",
+                       help="collect and fetch in alternating bouts "
+                            "(what the scheduled run uses)")
+    p.add_argument("--from", dest="from_file", default="creators.txt",
+                   help="file of usernames, one per line (default: %(default)s)")
+    p.add_argument("--urls", default="urls.txt",
+                   help="file collected URLs accumulate in (default: %(default)s)")
+    p.add_argument("--browser", default=default_browser,
+                   help="browser to read Instagram cookies from (default: %(default)s)")
+
     p = sub.add_parser("add",
                        help="add creator handles to creators.txt, then commit "
                             "and push so the collecting machine picks them up")
@@ -821,6 +967,8 @@ def main() -> None:
             cmd_export_json(conn, args.types)
         elif args.cmd == "add":
             cmd_add(conn, args.handles, not args.no_push)
+        elif args.cmd == "run":
+            cmd_run(conn, args.from_file, args.urls, args.browser)
         elif args.cmd == "collect":
             cmd_collect(conn, args.handles, args.from_file, args.limit,
                         args.browser)
