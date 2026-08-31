@@ -103,6 +103,11 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
 def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
     lines = Path(path).read_text().splitlines()
     urls = [u.strip() for u in lines if u.strip() and not u.strip().startswith("#")]
+    # urls.txt is grouped by creator in grid order, so processing it top to
+    # bottom downloads one creator's whole catalog newest-to-oldest, then the
+    # next -- a crawler's order. Shuffle the fetches; the file itself keeps
+    # its order (prune rewrites it from the original lines).
+    random.shuffle(urls)
     fetched = skipped = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)

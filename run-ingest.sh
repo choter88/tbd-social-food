@@ -32,6 +32,16 @@ export PYTHONUNBUFFERED=1
 caffeinate -dimsu -w $$ &
 echo "$(date '+%F %T') holding sleep off for the duration of this run"
 
+# launchd fires at the same second every night, and nothing else in this
+# pipeline can hide that. Start somewhere in the following ~45 minutes
+# instead. Skipped when run by hand (stdin is a terminal): a person at the
+# keyboard is their own jitter.
+if [ ! -t 0 ]; then
+  DELAY=$((RANDOM % 2700))
+  echo "$(date '+%F %T') waiting ${DELAY}s before starting"
+  sleep "$DELAY"
+fi
+
 echo "=== $(date '+%F %T') starting ==="
 
 # Pick up creators.txt changes pushed from another machine. Non-fatal: a
