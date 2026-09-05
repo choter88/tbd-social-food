@@ -6,14 +6,33 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
-# One at a time. mkdir is atomic on macOS, and a stale lock after a crash is
-# obvious (delete the directory). Exiting 0 keeps launchd from retry-storming.
+# One at a time: two runs scrolling the same profiles and fetching the same
+# reels from one account is both wasted work and an obvious tell. mkdir is
+# atomic on macOS, so it is the lock. Exiting 0 keeps launchd from
+# retry-storming.
+#
+# A run can legitimately last more than a day -- a fresh creator is up to
+# FIRST_RUN_LIMIT reels and there are breaks built in -- so there is no
+# timeout here on purpose. The next night simply skips, which is correct.
 LOCK=/tmp/reel-ingest.lock
 if ! mkdir "$LOCK" 2>/dev/null; then
-  echo "$(date '+%F %T') already running (lock: $LOCK) — skipping this run"
-  exit 0
+  OWNER=$(cat "$LOCK/pid" 2>/dev/null)
+  if [ -n "$OWNER" ] && kill -0 "$OWNER" 2>/dev/null; then
+    SINCE=$(cat "$LOCK/started" 2>/dev/null || echo "unknown")
+    echo "$(date '+%F %T') already running (pid $OWNER, since $SINCE) — skipping this run"
+    exit 0
+  fi
+  # No live owner: the previous run was killed hard enough that its EXIT
+  # trap never fired. Left alone this lock blocks every future run
+  # silently, which has happened -- so reclaim it rather than wait to be
+  # noticed.
+  echo "$(date '+%F %T') stale lock from pid ${OWNER:-unknown} — reclaiming"
+  rm -rf "$LOCK"
+  mkdir "$LOCK" || { echo "could not take lock — giving up"; exit 0; }
 fi
-trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+echo $$ > "$LOCK/pid"
+date '+%F %T' > "$LOCK/started"
+trap 'rm -rf "$LOCK"' EXIT
 
 # Nobody is waiting on a scheduled run, so pace it far more politely than an
 # interactive one. python-dotenv does not override real env vars, so these
