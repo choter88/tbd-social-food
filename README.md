@@ -172,6 +172,11 @@ durable still commits as it goes -- URLs appended and the watermark recorded
 per creator, posts per reel -- so a killed run loses only the bout in
 flight. `collect` and `batch` remain available and unchanged for one-offs.
 
+Bouts on their own still describe someone who never puts the phone down, so
+every 2-3.5h the run stops for 45-75 minutes. Tune in `.env` if the account
+starts getting pushback -- `SESSION_HOURS_MIN`/`MAX` for how long a sitting
+runs, `BREAK_MIN_MINUTES`/`MAX` for how long it rests.
+
 The per-creator state lives in the `creators` table (`handle`,
 `latest_shortcode` watermark, run counts). A profile grid is newest-first,
 so a repeat visit only has to scroll until it runs into reels already in the

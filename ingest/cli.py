@@ -578,6 +578,14 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     BOUT_CREATORS = (2, 4)     # profiles scrolled per bout
     BOUT_FETCHES = (15, 30)    # reels fetched per bout
     BOUT_PAUSE = (30.0, 90.0)  # between bouts: the app gets closed for a bit
+    # Bouts alone still describe someone who never puts the phone down. Every
+    # couple of hours, stop for about one -- overridable because how hard to
+    # pace this is a judgement call that changes with how the account is
+    # faring, not a constant.
+    SESSION = (float(os.environ.get("SESSION_HOURS_MIN", "2.0")),
+               float(os.environ.get("SESSION_HOURS_MAX", "3.5")))
+    BREAK = (float(os.environ.get("BREAK_MIN_MINUTES", "45")),
+             float(os.environ.get("BREAK_MAX_MINUTES", "75")))
 
     handles = read_handles([], from_file)
     if not handles:
@@ -596,6 +604,12 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
 
     urls_file = Path(path)
     bout = fetched_total = 0
+
+    def new_session() -> float:
+        return random.uniform(*SESSION) * 3600
+
+    session_start, session_len = time.monotonic(), new_session()
+    print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
     while plan or pool:
         bout += 1
         just_found: list[str] = []
@@ -629,7 +643,17 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
             taken = set(chunk)
             pool = [u for u in pool if u not in taken]
 
-        if plan or pool:
+        if not (plan or pool):
+            break
+        if time.monotonic() - session_start >= session_len:
+            # Deliberately not pace.jitter: its long-break multiplier would
+            # occasionally turn an hour off into most of a day.
+            rest = random.uniform(*BREAK) * 60
+            print(f"--- done for now, back in {rest / 60:.0f}m "
+                  f"({now_iso()[11:16]}) ---", file=sys.stderr)
+            time.sleep(rest)
+            session_start, session_len = time.monotonic(), new_session()
+        else:
             nap = pace.jitter(*BOUT_PAUSE)
             print(f"--- pausing {nap:.0f}s ---", file=sys.stderr)
             time.sleep(nap)
