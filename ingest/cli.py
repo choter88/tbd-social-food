@@ -100,12 +100,16 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
     print(f"   ok: {summary or 'no restaurant identified'}")
 
 
+# One bad reel is routine; ten in a row is the machine, not the data.
+MAX_CONSECUTIVE_FAILURES = 10
+
+
 def fetch_urls(conn, urls: list[str], browser: str, force: bool = False) -> tuple[int, int]:
     """Fetch each URL in order, pacing between actual downloads.
 
     Shared by `batch` and `run`. Returns (fetched, skipped).
     """
-    fetched = skipped = 0
+    fetched = skipped = broken = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)
         if not force and sc and db.post_ok(conn, sc):
@@ -123,7 +127,29 @@ def fetch_urls(conn, urls: list[str], browser: str, force: bool = False) -> tupl
                 print(f"   sleeping {delay:.0f}s")
                 time.sleep(delay)
         fetched += 1
-        process_url(conn, url, browser)
+        try:
+            process_url(conn, url, browser)
+            broken = 0
+        except Exception as e:
+            # process_url records per-stage failures on the post row itself,
+            # so getting here means something outside those handlers broke --
+            # a locked database, a full disk. Its docstring already promises
+            # a run never dies on one URL; that promise had a hole in it
+            # (db.insert_extraction sits outside run_extraction's try) and an
+            # eight-hour run died in it. The url stays pending, so it retries.
+            broken += 1
+            print(f"   ABORTED: {type(e).__name__}: {e}")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            if broken >= MAX_CONSECUTIVE_FAILURES:
+                # Systemic, not one bad reel. Stopping beats spending the
+                # night downloading and transcribing thousands of reels only
+                # to fail at the last step of each.
+                print(f"stopping: {broken} reels in a row failed outside "
+                      f"their own error handling", file=sys.stderr)
+                break
     return fetched, skipped
 
 

@@ -40,6 +40,13 @@ def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(os.environ.get("REELS_DB", "reels.db"))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
+    # A run writes for hours while you query the same file to watch it. On
+    # SQLite's defaults that is a race: readers block the writer and the
+    # writer fails INSTANTLY, which killed an eight-hour run mid-extraction.
+    # WAL lets readers and the writer coexist; busy_timeout covers the brief
+    # exclusive moments WAL still needs (checkpoints).
+    conn.execute("PRAGMA journal_mode = WAL")
+    conn.execute("PRAGMA busy_timeout = 30000")
     # user_version 0 means a fresh file; schema.sql creates the tables and
     # stamps the current version. posts migrations must be additive
     # (ALTER TABLE); extractions may be rebuilt, it's re-derivable.
