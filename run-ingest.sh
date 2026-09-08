@@ -116,7 +116,10 @@ if [ -d "$NOMNOM/src" ]; then
      && [ -s "$TMP/demo.json" ] && [ -s "$TMP/places.tsv" ]; then
     mv "$TMP/demo.json" "$NOMNOM/src/demo.json"
     mv "$TMP/places.tsv" "$NOMNOM/src/places.tsv"
-    cp creators.txt "$NOMNOM/src/creators.txt"
+    # Not a straight copy: this list says "harvest", the site's says "has
+    # enough on the map to show". Copying one as the other put creators on
+    # the site with zero places and no logo.
+    ingest export-roster > "$NOMNOM/src/creators.txt"
     ( cd "$NOMNOM" && python3 src/export_db.py ) \
       || echo "export_db.py failed — demo.json/places.tsv are current, places.json is not"
   else

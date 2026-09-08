@@ -310,6 +310,53 @@ def cmd_export(conn) -> None:
           file=sys.stderr)
 
 
+def cmd_export_roster(conn, roster_file: str | None, min_places: int) -> None:
+    """The creators worth publishing: those with at least `min_places`
+    geocoded places, as a roster file.
+
+    This list and creators.txt answer different questions. creators.txt says
+    "harvest this creator"; a site roster says "this creator has enough on
+    the map to show". Publishing the first as the second put eight creators
+    on the site with zero places and no logo, which its own self-test
+    caught. A creator kept here after a handful of reels is not a smaller
+    profile page, it is an empty one.
+
+    Handles below the bar are emitted commented out rather than dropped, so
+    the file still records that they are being harvested and will qualify
+    on their own once enough of their reels are mapped.
+    """
+    counts = {}
+    rows = conn.execute(
+        """SELECT p.raw_metadata, p.reviewer_handle, pl.place_key
+             FROM posts p
+             JOIN extractions e ON e.post_id = p.id
+                  AND e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
+             JOIN mentions m ON m.extraction_id = e.id
+             JOIN places pl ON pl.place_key =
+                  lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+            WHERE pl.lat IS NOT NULL""").fetchall()
+    for r in rows:
+        h = _handle(r["raw_metadata"], r["reviewer_handle"]).lstrip("@")
+        if h:
+            counts.setdefault(h, set()).add(r["place_key"])
+
+    listed = read_handles([], str(Path(roster_file or "creators.txt")))
+    keep = [h for h in listed if len(counts.get(h, ())) >= min_places]
+    thin = [(h, len(counts.get(h, ()))) for h in listed
+            if len(counts.get(h, ())) < min_places]
+
+    print(f"# creators with at least {min_places} geocoded places, from "
+          f"{roster_file or 'creators.txt'}")
+    for h in keep:
+        print(h)
+    if thin:
+        print(f"\n# below {min_places} places — still being harvested, will "
+              f"qualify on their own")
+        for h, n in sorted(thin, key=lambda x: -x[1]):
+            print(f"# {h}  ({n})")
+    print(f"{len(keep)} of {len(listed)} creators qualify", file=sys.stderr)
+
+
 def cmd_export_names(conn, roster_file: str | None, everyone: bool) -> None:
     """Display names for creators, as the site's META entries.
 
@@ -1041,6 +1088,14 @@ def main() -> None:
                    help="geocoded places as TSV in the nomnom prototype's "
                         "geo_resolved.tsv shape (use: ingest export-places > geo.tsv)")
 
+    p = sub.add_parser("export-roster",
+                       help="creators with enough mapped places to publish "
+                            "(use: ingest export-roster > site/creators.txt)")
+    p.add_argument("--from", dest="roster_file", default="creators.txt",
+                   help="roster to filter (default: %(default)s)")
+    p.add_argument("--min-places", type=int, default=20,
+                   help="geocoded places a creator needs (default: %(default)s)")
+
     p = sub.add_parser("export-names",
                        help="creator display names as the site's META entries "
                             "(use: ingest export-names)")
@@ -1122,6 +1177,8 @@ def main() -> None:
             cmd_export_lists(conn)
         elif args.cmd == "export-places":
             cmd_export_places(conn)
+        elif args.cmd == "export-roster":
+            cmd_export_roster(conn, args.roster_file, args.min_places)
         elif args.cmd == "export-names":
             cmd_export_names(conn, args.roster_file, args.all)
         elif args.cmd == "export-json":

@@ -445,10 +445,17 @@ build reads -- `src/demo.json`, `src/places.tsv`, `src/creators.txt` -- and
 running its `src/export_db.py`. No checkout means no publish step and no
 error, so a machine that only ingests is unaffected.
 
-`creators.txt` is copied rather than maintained separately: the site's ROSTER
-whitelist is the same one-handle-per-line format, and keeping two lists by
-hand is what let it sit at the original 14 while this one grew past 100 --
-every creator added since was being dropped at build time.
+The site's ROSTER comes from `ingest export-roster`, not a straight copy of
+`creators.txt`. The two lists answer different questions: this one says
+"harvest this creator", the site's says "this creator has enough on the map
+to show". Copying one as the other published eight creators with zero places
+and no logo, which the site's own self-test rejected. Handles under the
+threshold are written commented out, so the file still records them and they
+qualify on their own once enough of their reels are mapped.
+
+Keeping the site's list hand-maintained is not the alternative -- that is
+what let it sit at the original 14 while this one grew past 100, silently
+dropping every creator added since.
 
 Exports go to a temporary directory and move into place only when both
 succeed and are non-empty. A half-written `demo.json` is worse than a stale
