@@ -310,8 +310,13 @@ def cmd_export(conn) -> None:
           file=sys.stderr)
 
 
-def cmd_export_names(conn) -> None:
-    """Display names for every creator in the database, as META entries.
+def cmd_export_names(conn, roster_file: str | None, everyone: bool) -> None:
+    """Display names for creators, as the site's META entries.
+
+    Limited to the roster by default. A reel's `channel` is whoever
+    Instagram credits on the post, so collabs and tagged accounts drag in
+    hundreds of restaurants, brands and news outlets that the site never
+    indexes -- pasting those into META is noise, not coverage.
 
     The site keeps these in a hand-typed `const META = {...}` block and its
     build asserts that every indexed creator has one -- so adding creators
@@ -322,6 +327,14 @@ def cmd_export_names(conn) -> None:
     Falls back to the handle when Instagram gave no display name, which is
     better than a build failure and obvious enough to fix by hand.
     """
+    wanted = None
+    if not everyone:
+        path = Path(roster_file or "creators.txt")
+        if not path.exists():
+            print(f"no {path} — pass --all to export every handle seen",
+                  file=sys.stderr)
+            return
+        wanted = {h.lower() for h in read_handles([], str(path))}
     rows = conn.execute(
         """SELECT reviewer_handle AS handle, raw_metadata
              FROM posts
@@ -338,6 +351,8 @@ def cmd_export_names(conn) -> None:
         # channel: reviewer_handle sometimes holds the display name itself
         # (older rows fell back to uploader when channel was absent).
         handle = meta.get("channel") or r["handle"]
+        if wanted is not None and handle.lower() not in wanted:
+            continue
         name = (meta.get("uploader") or "").strip() or handle
         seen.setdefault(handle, name)
     for handle in sorted(seen):
@@ -351,6 +366,12 @@ def cmd_export_names(conn) -> None:
         else:
             lit = "'" + name.replace("'", "\\'") + "'"
         print(f"  '{handle}':{{ name:{lit} }},")
+    if wanted is not None:
+        gap = sorted(h for h in wanted if h not in {k.lower() for k in seen})
+        if gap:
+            print(f"{len(gap)} roster creators have no post metadata yet: "
+                  f"{', '.join(gap[:8])}{' ...' if len(gap) > 8 else ''}",
+                  file=sys.stderr)
     print(f"{len(seen)} creators", file=sys.stderr)
 
 
@@ -1020,9 +1041,14 @@ def main() -> None:
                    help="geocoded places as TSV in the nomnom prototype's "
                         "geo_resolved.tsv shape (use: ingest export-places > geo.tsv)")
 
-    sub.add_parser("export-names",
-                   help="creator display names as the site's META entries "
-                        "(use: ingest export-names)")
+    p = sub.add_parser("export-names",
+                       help="creator display names as the site's META entries "
+                            "(use: ingest export-names)")
+    p.add_argument("--from", dest="roster_file", default="creators.txt",
+                   help="roster to limit to (default: %(default)s)")
+    p.add_argument("--all", action="store_true",
+                   help="every handle seen, including collab and tagged "
+                        "accounts the site never indexes")
 
     p = sub.add_parser("export-json",
                        help="full dataset as JSON, one object per restaurant "
@@ -1097,7 +1123,7 @@ def main() -> None:
         elif args.cmd == "export-places":
             cmd_export_places(conn)
         elif args.cmd == "export-names":
-            cmd_export_names(conn)
+            cmd_export_names(conn, args.roster_file, args.all)
         elif args.cmd == "export-json":
             cmd_export_json(conn, args.types)
         elif args.cmd == "add":
