@@ -217,7 +217,15 @@ def prune_batch_file(conn, path: str) -> None:
               f"(kept: pending/failed reels + comment history)")
 
 
-def cmd_reextract(conn, post_id: int | None) -> None:
+def cmd_reextract(conn, post_id: int | None, failed_only: bool = False,
+                  missing_only: bool = False) -> None:
+    """Re-run extraction over stored transcripts.
+
+    With no flags this re-extracts EVERY post, which is the point when the
+    prompt or model changes -- and thousands of API calls when it does not.
+    --failed and --missing narrow it to the posts that actually need it,
+    which is what you want after an outage or a lapsed credit balance.
+    """
     # Only posts that made it through transcription have anything to extract.
     q = ("SELECT id, shortcode, caption, transcript, duration_seconds "
          "FROM posts WHERE status IN ('ok', 'extract_failed')")
@@ -225,10 +233,21 @@ def cmd_reextract(conn, post_id: int | None) -> None:
     if post_id is not None:
         q += " AND id = ?"
         args = (post_id,)
+    elif failed_only:
+        q += " AND status = 'extract_failed'"
+    elif missing_only:
+        # Never extracted at all: status says ok, but nothing was ever
+        # written for it. A run killed between the transcript commit and
+        # the extraction call leaves posts here.
+        q += " AND NOT EXISTS (SELECT 1 FROM extractions e WHERE e.post_id = posts.id)"
     rows = conn.execute(q, args).fetchall()
     if not rows:
         print("nothing to re-extract")
         return
+    if post_id is None and not (failed_only or missing_only):
+        print(f"re-extracting ALL {len(rows)} posts — one API call each. "
+              f"--failed or --missing if you only meant the broken ones.",
+              file=sys.stderr)
     for row in rows:
         print(f"-> post {row['id']}")
         video = fetch.video_path(row["shortcode"])
@@ -904,6 +923,11 @@ def main() -> None:
 
     p = sub.add_parser("reextract", help="re-run extraction over stored transcripts")
     p.add_argument("--post-id", type=int, help="re-extract a single post by id")
+    p.add_argument("--failed", action="store_true",
+                   help="only posts whose extraction failed (API outage, "
+                        "lapsed credits, truncated response)")
+    p.add_argument("--missing", action="store_true",
+                   help="only posts that have no extraction at all")
 
     sub.add_parser("status", help="counts by status, low_content, extraction coverage")
 
@@ -1005,7 +1029,7 @@ def main() -> None:
         elif args.cmd == "batch":
             cmd_batch(conn, args.file, args.browser, args.force)
         elif args.cmd == "reextract":
-            cmd_reextract(conn, args.post_id)
+            cmd_reextract(conn, args.post_id, args.failed, args.missing)
         elif args.cmd == "status":
             cmd_status(conn)
         elif args.cmd == "geocode":
