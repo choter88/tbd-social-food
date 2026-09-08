@@ -95,4 +95,36 @@ ingest contacts
 
 echo "--- status ---"
 ingest status
+
+# Hand the finished data to the site repo, if it is checked out beside this
+# one. Skipped silently when it is not, so this script stays runnable on a
+# machine that only ingests.
+#
+# The three files are exactly what export_db.py reads. creators.txt is
+# copied because its ROSTER is the same format as ours and is otherwise a
+# second list to keep in sync by hand -- which it was, and it went stale.
+NOMNOM="${NOMNOM_DIR:-$(cd .. && pwd)/nomnom}"
+if [ -d "$NOMNOM/src" ]; then
+  echo "--- publishing to $NOMNOM ---"
+  # Export to temporaries first: a failed or half-written export would
+  # otherwise leave a truncated demo.json that export_db.py happily reads,
+  # quietly shrinking the published dataset.
+  # No trap here: the EXIT trap already belongs to the lock, and setting a
+  # second one would silently replace it and leak the lock every run.
+  TMP=$(mktemp -d)
+  if ingest export-json > "$TMP/demo.json" && ingest export-places > "$TMP/places.tsv" \
+     && [ -s "$TMP/demo.json" ] && [ -s "$TMP/places.tsv" ]; then
+    mv "$TMP/demo.json" "$NOMNOM/src/demo.json"
+    mv "$TMP/places.tsv" "$NOMNOM/src/places.tsv"
+    cp creators.txt "$NOMNOM/src/creators.txt"
+    ( cd "$NOMNOM" && python3 src/export_db.py ) \
+      || echo "export_db.py failed — demo.json/places.tsv are current, places.json is not"
+  else
+    echo "export failed — leaving the previous files in place"
+  fi
+  rm -rf "$TMP"
+else
+  echo "no site checkout at $NOMNOM — skipping publish"
+fi
+
 echo "=== $(date '+%F %T') done ==="
