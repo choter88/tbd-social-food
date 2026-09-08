@@ -300,7 +300,7 @@ def cmd_export(conn) -> None:
     if not rows:
         print("nothing to export — ingest some reels first", file=sys.stderr)
         return
-    out = csv.writer(sys.stdout, delimiter="\t")
+    out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
         handle = _handle(r["raw_metadata"], r["reviewer_handle"])
         out.writerow([r["id"], handle, r["url"],
@@ -525,7 +525,7 @@ def cmd_export_verdicts(conn) -> None:
     if not rows:
         print("nothing to export — ingest some reels first", file=sys.stderr)
         return
-    out = csv.writer(sys.stdout, delimiter="\t")
+    out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
         handle = _handle(r["raw_metadata"], r["reviewer_handle"])
         n_dishes = len(json.loads(r["dishes"] or "[]"))
@@ -555,7 +555,7 @@ def cmd_export_lists(conn) -> None:
     if not rows:
         print("nothing to export — no round-up reels ingested yet", file=sys.stderr)
         return
-    out = csv.writer(sys.stdout, delimiter="\t")
+    out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
         handle = _handle(r["raw_metadata"], r["reviewer_handle"])
         out.writerow([r["id"], r["url"], handle, r["n_places"]])
@@ -936,7 +936,7 @@ def cmd_export_places(conn) -> None:
     if not rows:
         print("no places yet — run `ingest geocode` first", file=sys.stderr)
         return
-    out = csv.writer(sys.stdout, delimiter="\t")
+    out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     out.writerow(["key", "resolved_name", "street_address", "city", "lat", "lon",
                   "score", "note", "tel", "web"])
     for r in rows:
