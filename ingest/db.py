@@ -74,6 +74,11 @@ def connect() -> sqlite3.Connection:
     elif version == 9:
         # v10 adds the places table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
+    elif version == 10:
+        # v11 adds posts.attempts. Additive, and CREATE TABLE IF NOT EXISTS
+        # will not add a column to a table that already exists.
+        conn.execute("ALTER TABLE posts ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+        conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
@@ -102,6 +107,30 @@ def upsert_post(conn: sqlite3.Connection, **fields) -> int:
     ).fetchone()[0]
     conn.commit()
     return post_id
+
+
+# Some reels never come back: deleted, restricted, or served without any
+# playable format. Retrying them every night forever costs a request each
+# and keeps the pending count permanently above zero, which hides whether
+# there is real work left.
+MAX_ATTEMPTS = 3
+
+
+def bump_attempts(conn: sqlite3.Connection, shortcode: str) -> int:
+    """Record a failed try. Returns the new count."""
+    row = conn.execute(
+        "UPDATE posts SET attempts = attempts + 1 WHERE shortcode = ? "
+        "RETURNING attempts", (shortcode,)).fetchone()
+    conn.commit()
+    return row[0] if row else 0
+
+
+def post_exhausted(conn: sqlite3.Connection, shortcode: str) -> bool:
+    """True if this reel has failed MAX_ATTEMPTS times and should be left
+    alone. `--force` ignores this."""
+    return conn.execute(
+        "SELECT 1 FROM posts WHERE shortcode = ? AND status = 'fetch_failed' "
+        "AND attempts >= ?", (shortcode, MAX_ATTEMPTS)).fetchone() is not None
 
 
 def post_ok(conn: sqlite3.Connection, shortcode: str) -> bool:

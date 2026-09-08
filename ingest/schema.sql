@@ -42,7 +42,7 @@
 --     mention of it, with geocoded coordinates and (optionally) contact
 --     details. mentions stay per-review; places is what a map renders.
 --     Additive (CREATE TABLE).
-PRAGMA user_version = 10;
+PRAGMA user_version = 11;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -58,7 +58,11 @@ CREATE TABLE IF NOT EXISTS posts (
     status            TEXT NOT NULL CHECK (status IN ('ok', 'fetch_failed', 'transcribe_failed', 'extract_failed')),
     error             TEXT,
     fetched_at        TEXT,   -- ISO timestamp, UTC
-    raw_metadata      TEXT    -- full yt-dlp info JSON, as fetched
+    raw_metadata      TEXT,   -- full yt-dlp info JSON, as fetched
+    -- Failed tries. Deliberately NOT in POST_COLUMNS: upsert_post rewrites
+    -- every column it knows about, so counting attempts there would reset
+    -- the count on the very write that records the failure.
+    attempts          INTEGER NOT NULL DEFAULT 0
 );
 
 -- One row per extraction run (one `ingest url` / `reextract` call for a post).

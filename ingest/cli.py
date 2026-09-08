@@ -32,7 +32,8 @@ def process_url(conn, url: str, browser: str) -> None:
         # (or the URL itself for nonstandard links — still unique).
         db.upsert_post(conn, url=url, shortcode=fetch.parse_shortcode(url) or url,
                        status="fetch_failed", error=str(e)[:1000], fetched_at=ts)
-        print(f"   fetch failed: {e}")
+        n = db.bump_attempts(conn, fetch.parse_shortcode(url) or url)
+        print(f"   fetch failed (try {n}): {e}")
         return
 
     upload_date = meta.get("upload_date")  # yt-dlp format is YYYYMMDD
@@ -86,13 +87,18 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
     try:
         data, raw, model = extract.extract(caption, transcript, frames)
     except Exception as e:
+        # No attempts bump: extraction failing is our side (an API outage, a
+        # billing lapse, a prompt that needs more tokens), and the fix is
+        # `reextract`, not abandoning the reel. attempts is only for reels
+        # Instagram will not give us.
         conn.execute("UPDATE posts SET status = 'extract_failed', error = ? WHERE id = ?",
                      (str(e)[:1000], post_id))
         conn.commit()
         print(f"   extract failed: {e}")
         return
     db.insert_extraction(conn, post_id, model, data, raw, now_iso())
-    conn.execute("UPDATE posts SET status = 'ok', error = NULL WHERE id = ?", (post_id,))
+    conn.execute("UPDATE posts SET status = 'ok', error = NULL, attempts = 0 "
+                 "WHERE id = ?", (post_id,))
     conn.commit()
     mentions = data.get("mentions") or []
     summary = ", ".join(f"{m.get('restaurant_name') or '?'} ({m.get('city') or 'no city'})"
@@ -112,7 +118,7 @@ def fetch_urls(conn, urls: list[str], browser: str, force: bool = False) -> tupl
     fetched = skipped = broken = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)
-        if not force and sc and db.post_ok(conn, sc):
+        if not force and sc and (db.post_ok(conn, sc) or db.post_exhausted(conn, sc)):
             skipped += 1
             continue
         if fetched:
@@ -162,7 +168,7 @@ def pending_urls(conn, path: str) -> list[str]:
     out, seen = [], set()
     for u in urls:
         sc = fetch.parse_shortcode(u)
-        if u in seen or (sc and db.post_ok(conn, sc)):
+        if u in seen or (sc and (db.post_ok(conn, sc) or db.post_exhausted(conn, sc))):
             continue
         seen.add(u)
         out.append(u)
@@ -822,6 +828,11 @@ def cmd_status(conn) -> None:
     for row in conn.execute(
             "SELECT status, COUNT(*) AS c FROM posts GROUP BY status ORDER BY c DESC"):
         print(f"  {row['status']}: {row['c']}")
+    dead = conn.execute("SELECT COUNT(*) FROM posts WHERE status != 'ok' AND "
+                        "attempts >= ?", (db.MAX_ATTEMPTS,)).fetchone()[0]
+    if dead:
+        print(f"  abandoned after {db.MAX_ATTEMPTS} tries: {dead} "
+              f"(deleted or unplayable; `--force` retries them)")
     low = conn.execute("SELECT COUNT(*) FROM posts WHERE low_content = 1").fetchone()[0]
     print(f"low_content: {low}")
     covered = conn.execute("SELECT COUNT(DISTINCT post_id) FROM extractions").fetchone()[0]
