@@ -310,6 +310,50 @@ def cmd_export(conn) -> None:
           file=sys.stderr)
 
 
+def cmd_export_names(conn) -> None:
+    """Display names for every creator in the database, as META entries.
+
+    The site keeps these in a hand-typed `const META = {...}` block and its
+    build asserts that every indexed creator has one -- so adding creators
+    to the pipeline breaks that build until someone types 49 names. yt-dlp
+    already recorded each creator's real display name in raw_metadata, so
+    print the block instead of typing it.
+
+    Falls back to the handle when Instagram gave no display name, which is
+    better than a build failure and obvious enough to fix by hand.
+    """
+    rows = conn.execute(
+        """SELECT reviewer_handle AS handle, raw_metadata
+             FROM posts
+            WHERE reviewer_handle IS NOT NULL AND reviewer_handle != ''
+              AND raw_metadata IS NOT NULL
+            GROUP BY reviewer_handle""").fetchall()
+    seen = {}
+    for r in rows:
+        try:
+            meta = json.loads(r["raw_metadata"])
+        except (TypeError, ValueError):
+            continue
+        # 'channel' is the @username, 'uploader' the display name. Key on
+        # channel: reviewer_handle sometimes holds the display name itself
+        # (older rows fell back to uploader when channel was absent).
+        handle = meta.get("channel") or r["handle"]
+        name = (meta.get("uploader") or "").strip() or handle
+        seen.setdefault(handle, name)
+    for handle in sorted(seen):
+        name = seen[handle]
+        # Match the file's own quoting: single quotes unless the name has
+        # one, double otherwise. A name with both is escaped.
+        if "'" not in name:
+            lit = f"'{name}'"
+        elif '"' not in name:
+            lit = f'"{name}"'
+        else:
+            lit = "'" + name.replace("'", "\\'") + "'"
+        print(f"  '{handle}':{{ name:{lit} }},")
+    print(f"{len(seen)} creators", file=sys.stderr)
+
+
 def cmd_export_json(conn, types: str | None = None) -> None:
     """Full structured dataset as JSON, one object per restaurant mention.
     Denormalized (reviewer/url/honesty inlined onto each mention) so it's a
@@ -976,6 +1020,10 @@ def main() -> None:
                    help="geocoded places as TSV in the nomnom prototype's "
                         "geo_resolved.tsv shape (use: ingest export-places > geo.tsv)")
 
+    sub.add_parser("export-names",
+                   help="creator display names as the site's META entries "
+                        "(use: ingest export-names)")
+
     p = sub.add_parser("export-json",
                        help="full dataset as JSON, one object per restaurant "
                             "mention (use: ingest export-json > demo.json)")
@@ -1048,6 +1096,8 @@ def main() -> None:
             cmd_export_lists(conn)
         elif args.cmd == "export-places":
             cmd_export_places(conn)
+        elif args.cmd == "export-names":
+            cmd_export_names(conn)
         elif args.cmd == "export-json":
             cmd_export_json(conn, args.types)
         elif args.cmd == "add":
