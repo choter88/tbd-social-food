@@ -437,6 +437,28 @@ logged out is not). And launchd's PATH does not include Homebrew, which is
 why the plist sets it explicitly; without that, ffmpeg and whisper-cli are
 not found.
 
+## Publishing to the site repo
+
+If the site repo is checked out beside this one (`../nomnom`, or wherever
+`NOMNOM_DIR` points), the scheduled run ends by writing the three files its
+build reads -- `src/demo.json`, `src/places.tsv`, `src/creators.txt` -- and
+running its `src/export_db.py`. No checkout means no publish step and no
+error, so a machine that only ingests is unaffected.
+
+`creators.txt` is copied rather than maintained separately: the site's ROSTER
+whitelist is the same one-handle-per-line format, and keeping two lists by
+hand is what let it sit at the original 14 while this one grew past 100 --
+every creator added since was being dropped at build time.
+
+Exports go to a temporary directory and move into place only when both
+succeed and are non-empty. A half-written `demo.json` is worse than a stale
+one: `export_db.py` reads it without complaint and quietly publishes a
+smaller dataset.
+
+Deliberately not automated: pushing the built site, and seeding Supabase.
+The first needs the creator avatars settled, the second puts a service-role
+key on the ingesting machine.
+
 ## Moving to another machine
 
 The code travels through git; the data does not (`media/`, `reels.db`, and
