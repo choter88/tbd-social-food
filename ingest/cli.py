@@ -1110,6 +1110,136 @@ def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
     print("\n" + ", ".join(f"{n} {k}" for k, n in sorted(tally.items())))
 
 
+SHEET_CSS = """
+body{font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
+  margin:0;padding:24px;background:#faf8f4;color:#1a1a1a}
+h2{margin:34px 0 4px;font-size:19px}
+.meta{color:#666;font-size:12.5px;margin-bottom:10px}
+.strip{display:flex;overflow-x:auto;gap:2px;padding:6px;background:#fff;
+  border:1px solid #e4ded3;border-radius:10px;margin-bottom:12px}
+.strip figure{margin:0;flex:none;text-align:center}
+.strip img{height:78px;display:block;border-radius:3px}
+.strip figcaption{font-size:9px;color:#888}
+table{border-collapse:collapse;width:100%;background:#fff;
+  border:1px solid #e4ded3;border-radius:10px;overflow:hidden}
+th,td{padding:9px 11px;text-align:left;vertical-align:top;
+  border-bottom:1px solid #efe9e0;font-size:13px}
+th{background:#f5f1ea;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+td img{width:96px;border-radius:6px;display:block}
+.dish{font-weight:600}
+.q{color:#666;font-style:italic;font-size:12px}
+.conf{font-variant-numeric:tabular-nums;font-weight:600}
+.why{color:#666;font-size:11.5px;max-width:190px}
+.none{color:#b44;font-size:12px}
+"""
+
+
+def cmd_frames_sheet(conn, specs: list[str], out: str) -> None:
+    """One HTML page comparing several runs' picks, side by side.
+
+    Each spec is `<db path>:<frames dir>` -- one per model. The reel's whole
+    1 fps strip is shown above its table, so a better frame that every model
+    missed is visible too, not just the ones they chose.
+
+    `conn` is unused: every run reads from its own database file.
+    """
+    runs = []
+    for spec in specs:
+        path, _, fdir = spec.rpartition(":")
+        if not path:
+            raise SystemExit(f"bad spec {spec!r} -- use <db path>:<frames dir>")
+        c = sqlite3.connect(path)
+        c.row_factory = sqlite3.Row
+        row = c.execute("SELECT model FROM post_frames WHERE model IS NOT NULL "
+                        "LIMIT 1").fetchone()
+        runs.append({"conn": c, "dir": Path(fdir),
+                     "model": row["model"] if row else "?"})
+
+    first = runs[0]["conn"]
+    posts = first.execute(
+        """SELECT p.id, p.shortcode, p.reviewer_handle, p.duration_seconds
+             FROM posts p JOIN post_frames f ON f.post_id = p.id
+            ORDER BY p.id""").fetchall()
+
+    def img(path: Path, extra: str = "") -> str:
+        if not path.exists():
+            return '<span class="none">no file</span>'
+        b64 = base64.standard_b64encode(path.read_bytes()).decode()
+        return f'<img src="data:image/jpeg;base64,{b64}"{extra}>'
+
+    html = ["<!doctype html><meta charset=utf-8><title>Frame picks</title>",
+            f"<style>{SHEET_CSS}</style>",
+            f"<h1>Frame picks -- {len(posts)} reels, "
+            f"{', '.join(r['model'] for r in runs)}</h1>"]
+
+    for post in posts:
+        sc = post["shortcode"]
+        html.append(f"<h2>{sc} -- @{post['reviewer_handle'] or '?'}</h2>")
+        html.append(f'<p class="meta">{post["duration_seconds"] or 0:.0f}s. '
+                    'Full 1 fps strip below; the models only saw every other '
+                    'second or wider.</p>')
+        strip = sorted(frames.strip_dir_for(sc).glob("*.jpg"))
+        html.append('<div class="strip">' + "".join(
+            f"<figure>{img(f)}<figcaption>{int(f.stem)}s</figcaption></figure>"
+            for f in strip) + "</div>")
+
+        html.append("<table><tr><th>Dish</th>"
+                    + "".join(f"<th>{r['model']}</th>" for r in runs) + "</tr>")
+        seen = set()
+        for item in db.latest_items(runs[0]["conn"], post["id"]):
+            if item["item"] in seen:      # a roundup names one dish many times
+                continue
+            seen.add(item["item"])
+            cells = []
+            for r in runs:
+                # item ids are per-database; match by NAME, as the keys do
+                row = r["conn"].execute(
+                    """SELECT df.t, df.confidence, df.shown, df.why, df.path
+                         FROM dish_frames df JOIN items i ON i.id = df.item_id
+                         JOIN mentions m ON m.id = i.mention_id
+                         JOIN extractions e ON e.id = m.extraction_id
+                        WHERE e.post_id = ? AND i.item = ?
+                        ORDER BY df.item_id DESC LIMIT 1""",
+                    (post["id"], item["item"])).fetchone()
+                if row is None:
+                    cells.append('<td class="none">no row</td>')
+                elif not row["shown"]:
+                    cells.append('<td class="none">not shown<br>'
+                                 f'<span class="why">{row["why"] or ""}</span></td>')
+                else:
+                    pic = img(r["dir"] / row["path"]) if row["path"] else \
+                        '<span class="none">below store threshold</span>'
+                    cells.append(
+                        f'<td>{pic}<div class="conf">{row["confidence"]:.2f} '
+                        f'@ {row["t"]}s</div>'
+                        f'<div class="why">{row["why"] or ""}</div></td>')
+            html.append(f'<tr><td><div class="dish">{item["item"]}</div>'
+                        f'<div class="q">{item["verbatim_quote"] or ""}</div></td>'
+                        + "".join(cells) + "</tr>")
+
+        for key in ("hero", "venue"):
+            cells = []
+            for r in runs:
+                f = r["conn"].execute(
+                    f"SELECT {key}_t AS t, {key}_conf AS c FROM post_frames "
+                    "WHERE post_id = ?", (post["id"],)).fetchone()
+                if not f or f["t"] is None:
+                    cells.append('<td class="none">none</td>')
+                else:
+                    cells.append(f'<td>{img(r["dir"] / sc / (key + ".jpg"))}'
+                                 f'<div class="conf">{f["c"]:.2f} @ {f["t"]}s</div></td>')
+            html.append(f'<tr><td><div class="dish">{key}</div></td>'
+                        + "".join(cells) + "</tr>")
+        html.append("</table>")
+
+    Path(out).write_text("\n".join(html), encoding="utf-8")
+    for r in runs:
+        r["conn"].close()
+    size = Path(out).stat().st_size
+    print(f"wrote {out} ({size / 1e6:.1f} MB, {len(posts)} reels, "
+          f"{len(runs)} models) -- open it in a browser")
+
+
 def cmd_status(conn) -> None:
     total = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
     print(f"posts: {total}")
@@ -1233,6 +1363,14 @@ def main() -> None:
     p.add_argument("--model",
                    help="override FRAMES_MODEL for this run, e.g. claude-opus-5")
 
+    p = sub.add_parser("frames-sheet",
+                       help="one HTML page comparing runs' picks side by side "
+                            "(use: ingest frames-sheet a.db:a/frames b.db:b/frames)")
+    p.add_argument("specs", nargs="+", metavar="DB:DIR",
+                   help="one <db path>:<frames dir> per run being compared")
+    p.add_argument("--out", default="frames-sheet.html",
+                   help="where to write the page (default frames-sheet.html)")
+
     p = sub.add_parser("prune",
                        help="delete transcribed reels' .wav files (whisper "
                             "intermediates, ~3.4 MB each); videos are kept")
@@ -1336,6 +1474,8 @@ def main() -> None:
             cmd_shrink(conn, args.limit, args.dry_run)
         elif args.cmd == "frames":
             cmd_frames(conn, args.limit, args.post_id, args.force, args.model)
+        elif args.cmd == "frames-sheet":
+            cmd_frames_sheet(conn, args.specs, args.out)
         elif args.cmd == "prune":
             cmd_prune(conn, args.dry_run)
         elif args.cmd == "export":

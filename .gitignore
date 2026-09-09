@@ -30,3 +30,9 @@ scheduled.log
 # self-pruning working queue for `ingest batch` — not source, and diverges
 # per machine, so it must not be tracked
 urls.txt
+
+# three-model comparison runs: databases, strips, frames and the sheet.
+# Kept on disk deliberately (nothing here is deleted after a test run),
+# but none of it is source.
+test_runs/
+frames-sheet.html
