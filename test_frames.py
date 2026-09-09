@@ -84,9 +84,89 @@ def test_frame_rows() -> None:
         conn.close()
 
 
+def test_model_times() -> None:
+    """Every timestamp is a whole second inside the video, and no reel sends
+    more than 60 frames however long it is."""
+    from ingest.frames import model_times
+
+    assert model_times(30) == list(range(0, 30, 2)), model_times(30)
+    t79 = model_times(79)
+    assert t79[0] == 0 and t79[-1] <= 78 and all(isinstance(x, int) for x in t79)
+    assert t79 == list(range(0, 79, 2)), t79
+    assert len(model_times(180)) <= 60, len(model_times(180))
+    assert len(model_times(600)) <= 60, len(model_times(600))
+    # a stride never drops below 2s, so a short reel is not sampled per-frame
+    assert model_times(10) == [0, 2, 4, 6, 8], model_times(10)
+    # degenerate durations do not explode
+    assert model_times(0) == [0]
+    assert model_times(1) == [0]
+
+
+def test_slug() -> None:
+    """The key is derived from the dish name, because item ids differ between
+    this Mac's database and the mini's and change on re-extraction."""
+    from ingest.frames import slug
+
+    assert slug("Chorizo Breakfast Burrito") == "chorizo-breakfast-burrito"
+    assert slug("Pollo a la Brasa!!") == "pollo-a-la-brasa"
+    assert slug("  Ceviche  ") == "ceviche"
+    assert slug("Caf\u00e9 Con Leche") == "caf-con-leche"
+    assert slug("") == "dish"
+    assert slug("!!!") == "dish"
+    assert len(slug("x" * 80)) == 40
+
+
+def test_segment_lines() -> None:
+    from ingest.frames import segment_lines
+
+    assert segment_lines([[5.3, 6.72, " This is from Taqueria Nopal."]]) == \
+        "[5.3-6.7] This is from Taqueria Nopal."
+    assert segment_lines([]) == ""
+
+
+def test_normalize() -> None:
+    """Belt and braces on the model's reply, so a slip cannot reach the DB."""
+    from ingest.frames import normalize
+
+    times = [0, 2, 4, 6, 8, 10, 12]
+    out = normalize({
+        "picks": [
+            {"dish": "Tacos", "t": 5.4, "confidence": 1.7, "shown": True, "why": "close up"},
+            {"dish": "Ghost Dish", "t": 4, "confidence": 0.9, "shown": True, "why": "x"},
+            {"dish": "Horchata", "t": 8, "confidence": 0.9, "shown": False, "why": "not shown"},
+        ],
+        "hero": {"t": 11.6, "confidence": 0.8},
+        "venue": {"t": 2, "confidence": -1, "shown": True},
+    }, ["Tacos", "Horchata", "Flan"], times)
+
+    picks = {p["dish"]: p for p in out["picks"]}
+    # a dish the input never named is dropped entirely
+    assert set(picks) == {"Tacos", "Horchata", "Flan"}, set(picks)
+    # t snaps to a sampled second; confidence clamps into [0, 1]
+    assert picks["Tacos"]["t"] == 6 and picks["Tacos"]["confidence"] == 1.0
+    # shown false means no timestamp and no confidence to publish
+    assert picks["Horchata"]["shown"] is False
+    assert picks["Horchata"]["t"] is None and picks["Horchata"]["confidence"] == 0.0
+    # a dish the model ignored still gets a row saying we looked
+    assert picks["Flan"] == {"dish": "Flan", "t": None, "confidence": 0.0,
+                             "shown": False, "why": ""}, picks["Flan"]
+    assert out["hero"] == {"t": 12, "confidence": 0.8}, out["hero"]
+    assert out["venue"] == {"t": 2, "confidence": 0.0}, out["venue"]
+
+    # a reply with nothing usable in it still yields one row per dish
+    empty = normalize({}, ["Tacos"], times)
+    assert empty["picks"] == [{"dish": "Tacos", "t": None, "confidence": 0.0,
+                               "shown": False, "why": ""}]
+    assert empty["hero"] == {"t": None, "confidence": 0.0}
+
+
 def main() -> None:
     test_schema()
     test_frame_rows()
+    test_model_times()
+    test_slug()
+    test_segment_lines()
+    test_normalize()
     print("all frames checks passed")
 
 
