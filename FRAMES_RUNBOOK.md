@@ -1,5 +1,10 @@
 # Running the frames pass on the mini
 
+> **Status: off.** The nightly job does not run this. The code is complete
+> and tested; `run-ingest.sh` skips it unless `RUN_FRAMES=1` is set, because
+> it costs a model call per reel. Everything below is how to turn it on when
+> you want it. Nothing here happens on its own.
+
 The last read of every stored video: a 1 fps archive strip, a transcript with
 timestamps, and one frame per dish. After it, the videos can be deleted.
 
@@ -59,6 +64,15 @@ ls -d /tmp/reel-ingest.lock 2>/dev/null && echo "nightly run in progress — wai
 caffeinate -i env PYTHONUNBUFFERED=1 .venv/bin/ingest frames >> frames.log 2>&1 &
 tail -f frames.log
 ```
+
+To hand it to the nightly job instead, once you are happy with a sample:
+
+```bash
+RUN_FRAMES=1 ./run-ingest.sh      # one run
+```
+
+Set `RUN_FRAMES=1` in the launchd plist's `EnvironmentVariables` to make it
+part of every nightly run. Leaving it unset keeps it off.
 
 Safe to interrupt and rerun. A post counts as done only once its rows and
 files all exist, so a killed run resumes rather than redoes, and a post that

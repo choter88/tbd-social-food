@@ -87,12 +87,24 @@ ingest shrink
 # Both of these only touch places that are not already resolved, so a night
 # with no new restaurants costs nothing. Both commit per place and skip what
 # is done, so an interrupted run just picks up where it stopped next time.
-# The last pass over each stored video: a 1 fps archive strip, a transcript
-# with timestamps, and one frame per dish. Only touches reels that still
-# need it, so a night with nothing new costs nothing. This is what makes
-# `ingest prune --videos` safe -- which is still a by-hand step, never here.
-echo "--- frames ---"
-ingest frames
+# Frame extraction: OFF by default.
+#
+# `ingest frames` is the last read of each stored video -- a 1 fps archive
+# strip, a transcript with timestamps, and one dish frame per dish. It costs
+# real money per reel (a model call each), so it does not run on a schedule
+# without being asked for. The code is complete and tested; this is a switch,
+# not a stub. To turn it on for a run, or permanently:
+#
+#     RUN_FRAMES=1 ./run-ingest.sh          # one run
+#     export RUN_FRAMES=1                   # or set it in the environment
+#
+# See FRAMES_RUNBOOK.md before enabling it on a full corpus.
+if [ "${RUN_FRAMES:-0}" = "1" ]; then
+  echo "--- frames ---"
+  ingest frames
+else
+  echo "--- frames: off (set RUN_FRAMES=1 to enable) ---"
+fi
 
 echo "--- geocoding ---"
 ingest geocode
@@ -129,8 +141,9 @@ if [ -d "$NOMNOM/src" ]; then
     ingest export-roster > "$NOMNOM/src/creators.txt"
     # The picked dish frames, for supabase/upload_frames.py to push to
     # storage. Strips are NOT synced: they are the local archive that
-    # replaces the videos, not something the site serves.
-    if [ -d media/frames ]; then
+    # replaces the videos, not something the site serves. Gated on the same
+    # switch, so "frames off" means nothing about them moves either.
+    if [ "${RUN_FRAMES:-0}" = "1" ] && [ -d media/frames ]; then
       mkdir -p "$NOMNOM/src/frames"
       rsync -a --delete media/frames/ "$NOMNOM/src/frames/"
     fi
