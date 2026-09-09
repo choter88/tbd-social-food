@@ -195,6 +195,47 @@ def test_strip_completeness() -> None:
 
 
 
+def test_build_content() -> None:
+    """Every image is preceded by its own timestamp label, or the model has
+    no way to name the frame it picked."""
+    from ingest.frames import build_content
+
+    content = build_content(
+        "a caption", [[1.0, 2.0, "hello"]],
+        [{"name": "Tacos", "quote": "so good"}],
+        [(0, b"\xff\xd8one"), (2, b"\xff\xd8two")])
+
+    assert content[0]["type"] == "text"
+    head = content[0]["text"]
+    assert "a caption" in head and "[1.0-2.0] hello" in head
+    assert "Tacos" in head and "so good" in head
+
+    labels = [c["text"] for c in content if c["type"] == "text"]
+    assert "t=0s" in labels and "t=2s" in labels, labels
+    # label immediately before its image, in order
+    kinds = [c["type"] for c in content]
+    assert kinds == ["text", "text", "image", "text", "image"], kinds
+    assert content[2]["source"]["media_type"] == "image/jpeg"
+
+    # no frames at all is legal -- caption and transcript still say something
+    assert all(c["type"] == "text"
+               for c in build_content("c", [], [{"name": "X", "quote": ""}], []))
+
+
+def test_model_id() -> None:
+    """--model wins over the env var, which wins over the default."""
+    import os
+    from ingest import frames
+
+    os.environ.pop("FRAMES_MODEL", None)
+    assert frames.model_id() == "claude-haiku-4-5"
+    os.environ["FRAMES_MODEL"] = "claude-sonnet-5"
+    assert frames.model_id() == "claude-sonnet-5"
+    assert frames.model_id("claude-opus-5") == "claude-opus-5"
+    os.environ.pop("FRAMES_MODEL", None)
+
+
+
 def main() -> None:
     test_schema()
     test_frame_rows()
@@ -204,6 +245,8 @@ def main() -> None:
     test_normalize()
     test_parse_whisper_json()
     test_strip_completeness()
+    test_build_content()
+    test_model_id()
     print("all frames checks passed")
 
 

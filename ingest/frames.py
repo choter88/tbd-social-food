@@ -218,3 +218,133 @@ def model_frames(video: Path, times: list[int]) -> list[tuple[int, bytes]]:
         blobs.append(data[start:end + 2])
         start = data.find(b"\xff\xd8", end)
     return list(zip(times, blobs))
+
+
+REPLY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "picks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "dish": {"type": "string"},
+                    "t": {"type": "integer"},
+                    "confidence": {"type": "number"},
+                    "shown": {"type": "boolean"},
+                    "why": {"type": "string"},
+                },
+                "required": ["dish", "t", "confidence", "shown", "why"],
+                "additionalProperties": False,
+            },
+        },
+        "hero": {
+            "type": "object",
+            "properties": {"t": {"type": "integer"},
+                           "confidence": {"type": "number"}},
+            "required": ["t", "confidence"],
+            "additionalProperties": False,
+        },
+        "venue": {
+            "type": "object",
+            "properties": {"t": {"type": "integer"},
+                           "confidence": {"type": "number"},
+                           "shown": {"type": "boolean"}},
+            "required": ["t", "confidence", "shown"],
+            "additionalProperties": False,
+        },
+    },
+    "required": ["picks", "hero", "venue"],
+    "additionalProperties": False,
+}
+
+SYSTEM = """You pick the single best still frame for each dish in a food
+reel. You get the caption, a transcript with timestamps, the list of dishes
+already extracted from this reel, and frames sampled across it. Each frame
+is labelled with its timestamp in seconds ("t=12s") in the text immediately
+before it.
+
+For each dish in the list, return the timestamp of the frame that most
+clearly shows THAT dish.
+
+- Prefer a frame where the dish fills much of the frame, is in focus, is
+  unobstructed, and is not covered by a face, a hand mid-motion, or large
+  on-screen text.
+- A plated close-up beats a wide table shot. A dish being eaten or held up
+  to camera is fine. A blurry motion frame is not.
+- When two dishes in the reel look alike, use the transcript timing to tell
+  them apart: the creator usually names or describes a dish within a few
+  seconds of showing it. The frame does not have to be at the exact moment
+  they say the name.
+- Set shown to false when the dish never actually appears on screen -- it was
+  only spoken about or listed in the caption. That is a common and correct
+  answer. Never guess a frame for a dish you cannot see; a wrong picture is
+  worse than none.
+- confidence is 0 to 1: how sure you are that the frame you picked shows
+  this specific dish and not a different one. Be strict. Reserve above 0.9
+  for a clear, unmistakable, well-framed shot of exactly that dish.
+- why is one short line saying what is in the frame you picked.
+
+Also return two whole-reel frames:
+
+- hero: the single frame that best sells the food in this reel -- the most
+  appetising, best-composed shot of any food in it, whichever dish it is.
+- venue: the frame that best shows the place itself -- a storefront, a sign,
+  the dining room, the counter. Set shown to false when the reel never shows
+  the place, which is common for a reel shot entirely at the table.
+
+Every timestamp you return must be one of the labelled timestamps you were
+shown. Return one picks entry per dish in the list, in the order given."""
+
+
+def model_id(override: str | None = None) -> str:
+    return override or os.environ.get("FRAMES_MODEL") or DEFAULT_MODEL
+
+
+def build_content(caption, segments, dishes, frames_bytes) -> list[dict]:
+    """The user-turn content: context first, then label/image pairs.
+
+    The label goes in its own text block immediately before its image, which
+    is how the model can name a timestamp back to us at all.
+    """
+    dish_lines = "\n".join(
+        f"- {d['name']}" + (f' -- creator said: "{d["quote"]}"' if d.get("quote") else "")
+        for d in dishes)
+    content = [{"type": "text", "text": (
+        f"CAPTION:\n{caption or '(no caption)'}\n\n"
+        f"TRANSCRIPT (seconds):\n{segment_lines(segments) or '(no transcript)'}\n\n"
+        f"DISHES TO FIND:\n{dish_lines or '(none)'}"
+    )}]
+    for t, jpg in frames_bytes:
+        content.append({"type": "text", "text": f"t={int(t)}s"})
+        content.append({"type": "image", "source": {
+            "type": "base64", "media_type": "image/jpeg",
+            "data": base64.standard_b64encode(jpg).decode()}})
+    return content
+
+
+def pick(caption, segments, dishes, frames_bytes,
+         model: str | None = None) -> tuple[dict, str]:
+    """One vision call. Returns (parsed reply, raw text).
+
+    No thinking parameter on purpose: omitting it runs adaptive thinking on
+    Sonnet 5 and Opus 5 and none on Haiku 4.5, so one code path serves all
+    three models in the comparison.
+    """
+    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
+    mid = model_id(model)
+    resp = client.messages.create(
+        model=mid,
+        max_tokens=4000,
+        system=SYSTEM,
+        messages=[{"role": "user",
+                   "content": build_content(caption, segments, dishes, frames_bytes)}],
+        output_config={"format": {"type": "json_schema", "schema": REPLY_SCHEMA}},
+    )
+    if resp.stop_reason == "refusal":
+        raise RuntimeError("model declined this reel (%s)" % getattr(
+            getattr(resp, "stop_details", None), "category", "unknown"))
+    if resp.stop_reason == "max_tokens":
+        raise RuntimeError("model response truncated at max_tokens")
+    raw = next(b.text for b in resp.content if b.type == "text")
+    return json.loads(raw), raw
