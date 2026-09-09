@@ -335,7 +335,10 @@ def pick(caption, segments, dishes, frames_bytes,
     mid = model_id(model)
     resp = client.messages.create(
         model=mid,
-        max_tokens=4000,
+        # Generous because thinking counts against this ceiling on the models
+        # that think: Sonnet 5 truncated an 11-dish reel at 4000. We are only
+        # billed for what is generated, so the headroom is free.
+        max_tokens=16000,
         system=SYSTEM,
         messages=[{"role": "user",
                    "content": build_content(caption, segments, dishes, frames_bytes)}],
