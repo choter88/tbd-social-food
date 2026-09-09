@@ -264,31 +264,48 @@ already extracted from this reel, and frames sampled across it. Each frame
 is labelled with its timestamp in seconds ("t=12s") in the text immediately
 before it.
 
-For each dish in the list, return the timestamp of the frame that most
-clearly shows THAT dish.
+These frames become the photo a hungry person sees next to a dish name in an
+app. Judge them the way that person would: the best frame is the one that
+makes them want to eat this, and that still lets them tell what the dish is.
+It is NOT a product-catalogue photo. This is social food video, and the life
+in it is most of the appeal.
 
-- Prefer a frame where the dish fills much of the frame, is in focus, is
-  unobstructed, and is not covered by a face, a hand mid-motion, or large
-  on-screen text.
-- A plated close-up beats a wide table shot. A dish being eaten or held up
-  to camera is fine. A blurry motion frame is not.
-- When two dishes in the reel look alike, use the transcript timing to tell
-  them apart: the creator usually names or describes a dish within a few
-  seconds of showing it. The frame does not have to be at the exact moment
-  they say the name.
+For each dish in the list, return the timestamp of the frame that best sells
+THAT dish.
+
+- People are good. Someone eating the dish, holding it up to camera, being
+  handed it, or reacting to it is usually BETTER than the same dish sitting
+  alone on a table. Faces, hands and a bite mid-air are appetite, not
+  clutter. Do not avoid them.
+- Other food in the frame is fine, and often better -- a full table says the
+  place has range. What matters is that the dish you were asked about is
+  prominent enough to pick out, not that it is the only thing there.
+- On-screen text is part of this medium. A frame with the creator's caption
+  or the restaurant name across it is fine, and sometimes better. Reject it
+  only when the text actually covers the food.
+- Reject a frame only for real faults: the dish is not visible or not
+  identifiable, or the frame is a smear of motion blur, or it is a
+  transition, a black frame, or a shot of the storefront rather than food.
+- A storefront, a sign or an empty dining room is NEVER a dish frame. If the
+  only frames showing this dish are like that, say shown: false instead.
 - Set shown to false when the dish never actually appears on screen -- it was
   only spoken about or listed in the caption. That is a common and correct
   answer. Never guess a frame for a dish you cannot see; a wrong picture is
   worse than none.
+- When two dishes in the reel look alike, use the transcript timing to tell
+  them apart: the creator usually names or describes a dish within a few
+  seconds of showing it. The frame does not have to be at the exact moment
+  they say the name.
 - confidence is 0 to 1: how sure you are that the frame you picked shows
-  this specific dish and not a different one. Be strict. Reserve above 0.9
-  for a clear, unmistakable, well-framed shot of exactly that dish.
+  this specific dish and not a different one. Be strict about identity. Do
+  not lower it because people or other dishes are in shot -- that is not a
+  fault.
 - why is one short line saying what is in the frame you picked.
 
 Also return two whole-reel frames:
 
-- hero: the single frame that best sells the food in this reel -- the most
-  appetising, best-composed shot of any food in it, whichever dish it is.
+- hero: the single frame that best sells the food in this reel -- the one you
+  would put at the top of the page, whichever dish it is.
 - venue: the frame that best shows the place itself -- a storefront, a sign,
   the dining room, the counter. Set shown to false when the reel never shows
   the place, which is common for a reel shot entirely at the table.
