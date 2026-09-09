@@ -160,6 +160,41 @@ def test_normalize() -> None:
     assert empty["hero"] == {"t": None, "confidence": 0.0}
 
 
+def test_parse_whisper_json() -> None:
+    """whisper-cli -oj gives millisecond offsets; segments are seconds."""
+    from ingest.transcribe import parse_whisper_json
+
+    doc = {"transcription": [
+        {"timestamps": {"from": "00:00:05,300", "to": "00:00:06,720"},
+         "offsets": {"from": 5300, "to": 6720},
+         "text": " This is from Taqueria Nopal."},
+        {"offsets": {"from": 6720, "to": 9640}, "text": "   "},
+    ]}
+    assert parse_whisper_json(doc) == [[5.3, 6.72, "This is from Taqueria Nopal."]]
+    assert parse_whisper_json({}) == []
+
+
+def test_strip_completeness() -> None:
+    """A strip counts as complete at one file per whole second, less one for
+    the rounding at the tail. prune --videos reads exactly this."""
+    import tempfile
+    from pathlib import Path
+    from ingest import frames
+
+    with tempfile.TemporaryDirectory() as tmp:
+        frames.STRIP_DIR = Path(tmp)
+        d = frames.strip_dir_for("ABC")
+        d.mkdir(parents=True)
+        for i in range(9):
+            (d / f"{i:03d}.jpg").write_bytes(b"x")
+        assert frames.strip_is_complete("ABC", 10) is True
+        assert frames.strip_is_complete("ABC", 30) is False
+        assert frames.strip_is_complete("ZZZ", 10) is False
+        assert frames.strip_frame("ABC", 3) == d / "003.jpg"
+        assert frames.strip_frame("ABC", 99) is None
+
+
+
 def main() -> None:
     test_schema()
     test_frame_rows()
@@ -167,6 +202,8 @@ def main() -> None:
     test_slug()
     test_segment_lines()
     test_normalize()
+    test_parse_whisper_json()
+    test_strip_completeness()
     print("all frames checks passed")
 
 

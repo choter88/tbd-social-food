@@ -140,3 +140,81 @@ def normalize(data: dict, dish_names: list[str], times: list[int]) -> dict:
                 "confidence": _clamp(f.get("confidence")) if shown else 0.0}
 
     return {"picks": picks, "hero": one("hero"), "venue": one("venue")}
+
+
+def strip_dir_for(shortcode: str) -> Path:
+    return STRIP_DIR / shortcode
+
+
+def strip_frame(shortcode: str, t) -> Path | None:
+    """The archived frame for a whole second, if it exists."""
+    if t is None:
+        return None
+    p = strip_dir_for(shortcode) / f"{int(t):03d}.jpg"
+    return p if p.exists() else None
+
+
+def strip_is_complete(shortcode: str, duration: float) -> bool:
+    """One file per whole second, allowing one for the tail's rounding.
+
+    This is the predicate `prune --videos` trusts before deleting a video,
+    so it is deliberately about files on disk rather than a database flag.
+    """
+    d = strip_dir_for(shortcode)
+    if not d.is_dir():
+        return False
+    try:
+        want = max(int(float(duration or 0)) - 1, 1)
+    except (TypeError, ValueError):
+        return False
+    return sum(1 for _ in d.glob("*.jpg")) >= want
+
+
+def build_strip(video: Path, shortcode: str) -> int:
+    """One frame per second at the video's own size. Returns the file count.
+
+    This is the archive that replaces the video, so it is written at full
+    resolution: measured at ~27 KB a frame, ~2.4 MB for an 88s reel, against
+    19 MB of mp4 for the same one. About a quarter of the disk, and unlike
+    the video it is what every later feature actually reads.
+    """
+    d = strip_dir_for(shortcode)
+    d.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["ffmpeg", "-y", "-i", str(video), "-vf", "fps=1", "-q:v", "5",
+         "-start_number", "0", str(d / "%03d.jpg")],
+        capture_output=True, timeout=600,
+    )
+    n = sum(1 for _ in d.glob("*.jpg"))
+    if proc.returncode != 0 and not n:
+        raise RuntimeError((proc.stderr or b"")[-500:].decode("utf-8", "replace"))
+    return n
+
+
+def model_frames(video: Path, times: list[int]) -> list[tuple[int, bytes]]:
+    """Downscaled JPEG bytes for each timestamp the model will see.
+
+    Cut from the video in one pass rather than read back from the strip and
+    re-encoded: the strip is the archive and is never modified here.
+    """
+    if not times:
+        return []
+    stride = times[1] - times[0] if len(times) > 1 else 1
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(video),
+         "-vf", f"fps=1/{max(stride, 1)},scale=-2:{MODEL_FRAME_HEIGHT}",
+         "-q:v", "6", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
+        capture_output=True, timeout=600,
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return []
+    # image2pipe concatenates JPEGs; split on the SOI/EOI markers.
+    blobs, data = [], proc.stdout
+    start = data.find(b"\xff\xd8")
+    while start != -1:
+        end = data.find(b"\xff\xd9", start)
+        if end == -1:
+            break
+        blobs.append(data[start:end + 2])
+        start = data.find(b"\xff\xd8", end)
+    return list(zip(times, blobs))
