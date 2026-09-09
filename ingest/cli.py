@@ -450,10 +450,12 @@ def cmd_export_json(conn, types: str | None = None) -> None:
                   m.restaurant_name, m.location_text, m.city, m.dishes,
                   m.overall_verdict, m.rating_if_stated, m.notable_quote,
                   m.location_source, m.name_source, m.recommendation,
-                  m.total_price_if_stated, m.mention_type, m.rank, m.confidence
+                  m.total_price_if_stated, m.mention_type, m.rank, m.confidence,
+                  pf.hero_t, pf.hero_conf, pf.venue_t, pf.venue_conf
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
            JOIN mentions m ON m.extraction_id = e.id
+           LEFT JOIN post_frames pf ON pf.post_id = p.id
            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
            {where}
            ORDER BY p.id, m.id""", args).fetchall()
@@ -464,9 +466,16 @@ def cmd_export_json(conn, types: str | None = None) -> None:
                  "evidence": json.loads(i["evidence"] or "[]"),
                  "price_if_stated": i["price_if_stated"],
                  "named": bool(i["named"]), "actionable": bool(i["actionable"]),
-                 "condition": i["condition"]}
+                 "condition": i["condition"],
+                 # the frame `ingest frames` picked for this dish, and how
+                 # sure it was. The site republishes at its own threshold, so
+                 # the confidence travels with the key rather than being
+                 # applied here.
+                 "frame": i["frame"], "frame_conf": i["frame_conf"]}
                 for i in conn.execute(
-                    "SELECT * FROM items WHERE mention_id = ? ORDER BY id",
+                    "SELECT i.*, df.path AS frame, df.confidence AS frame_conf "
+                    "  FROM items i LEFT JOIN dish_frames df ON df.item_id = i.id "
+                    " WHERE i.mention_id = ? ORDER BY i.id",
                     (mention_id,))]
 
     out = [{
@@ -492,6 +501,14 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         "honesty_score": r["honesty_score"],
         "sponsorship_disclosed": bool(r["sponsorship_disclosed"]),
         "confidence": r["confidence"],
+        # per-reel frames: extracted now because the videos are going away,
+        # rendered by a later milestone.
+        "hero": (f'{fetch.parse_shortcode(r["url"]) or ""}/hero.jpg'
+                 if r["hero_t"] is not None else None),
+        "hero_conf": r["hero_conf"],
+        "venue": (f'{fetch.parse_shortcode(r["url"]) or ""}/venue.jpg'
+                  if r["venue_t"] is not None else None),
+        "venue_conf": r["venue_conf"],
     } for r in rows]
     json.dump(out, sys.stdout, indent=2)
     print(file=sys.stdout)  # trailing newline, harmless in JSON, tidy in a file

@@ -121,6 +121,20 @@ ingest status
 ingest shrink --dry-run
 ingest shrink
 
+# the last pass over each stored video: a 1 fps archive strip, a transcript
+# with timestamps, and one frame per dish picked by Claude. Safe to
+# interrupt and rerun; finished reels are skipped.
+ingest frames
+ingest frames --limit 10 --model claude-opus-5
+
+# compare several runs' picks in one page (one <db>:<frames dir> per model)
+ingest frames-sheet a.db:a/frames b.db:b/frames --out sheet.html
+
+# once `ingest frames` has finished, delete the videos it has finished with.
+# IRREVERSIBLE -- back up reels.db and media/strips/ off this machine first.
+ingest prune --videos --dry-run
+ingest prune --videos
+
 # reclaim disk from old runs: deletes .wav files whose transcript is already
 # stored (new runs delete theirs automatically). Videos are never touched.
 ingest prune --dry-run
