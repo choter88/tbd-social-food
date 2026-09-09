@@ -79,6 +79,11 @@ def connect() -> sqlite3.Connection:
         # will not add a column to a table that already exists.
         conn.execute("ALTER TABLE posts ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         conn.executescript(SCHEMA.read_text())
+    elif version == 11:
+        # v12 adds posts.segments plus the two frames tables. Additive, and
+        # CREATE TABLE IF NOT EXISTS will not add a column to posts.
+        conn.execute("ALTER TABLE posts ADD COLUMN segments TEXT")
+        conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
@@ -311,3 +316,66 @@ def save_contacts(conn: sqlite3.Connection, key: str, rec: dict | None, at: str)
          (rec or {}).get("matched"), at, key),
     )
     conn.commit()
+
+
+def save_dish_frames(conn: sqlite3.Connection, post_id: int, rows: list[dict],
+                     hero: dict, venue: dict, model: str, at: str) -> None:
+    """Every frame row for one post, in one transaction.
+
+    All-or-nothing on purpose: `ingest frames` treats the presence of these
+    rows as "this post is done", so a half-written post must look untouched
+    and be redone rather than look finished and be wrong.
+    """
+    with conn:
+        conn.execute("DELETE FROM dish_frames WHERE item_id IN "
+                     "(SELECT id FROM items WHERE mention_id IN "
+                     " (SELECT m.id FROM mentions m JOIN extractions e "
+                     "  ON e.id = m.extraction_id WHERE e.post_id = ?))",
+                     (post_id,))
+        conn.executemany(
+            "INSERT INTO dish_frames (item_id, t, confidence, shown, why, "
+            "model, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [(r["item_id"], r["t"], r["confidence"], int(bool(r["shown"])),
+              r.get("why"), model, r.get("path"), at) for r in rows])
+        conn.execute(
+            "INSERT INTO post_frames (post_id, hero_t, hero_conf, venue_t, "
+            "venue_conf, model, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(post_id) DO UPDATE SET hero_t = excluded.hero_t, "
+            "hero_conf = excluded.hero_conf, venue_t = excluded.venue_t, "
+            "venue_conf = excluded.venue_conf, model = excluded.model, "
+            "created_at = excluded.created_at",
+            (post_id, hero.get("t"), hero.get("confidence"), venue.get("t"),
+             venue.get("confidence"), model, at))
+
+
+def latest_items(conn: sqlite3.Connection, post_id: int) -> list[sqlite3.Row]:
+    """The dish and drink items of this post's most recent extraction, in a
+    stable order. The venue-overall item (item_type 'venue') is excluded --
+    it is a take on the place, not something a frame can show."""
+    return conn.execute(
+        """SELECT i.id, i.item, i.verbatim_quote
+             FROM items i
+             JOIN mentions m ON m.id = i.mention_id
+             JOIN extractions e ON e.id = m.extraction_id
+            WHERE e.post_id = ?
+              AND e.id = (SELECT MAX(id) FROM extractions WHERE post_id = ?)
+              AND i.item_type IN ('dish', 'drink')
+              AND i.item IS NOT NULL AND i.item != ''
+            ORDER BY i.id""", (post_id, post_id)).fetchall()
+
+
+def frame_state(conn: sqlite3.Connection, post_id: int) -> dict:
+    """What a run needs to decide whether this post still wants a model call:
+    whether it has a post_frames row, and how many of its current items have
+    no dish_frames row. Re-extraction mints new item ids, so a post that was
+    done before and re-extracted since comes back with missing_items > 0."""
+    has = conn.execute("SELECT 1 FROM post_frames WHERE post_id = ?",
+                       (post_id,)).fetchone() is not None
+    items = latest_items(conn, post_id)
+    if not items:
+        return {"has_post_frames": has, "missing_items": 0}
+    done = {r[0] for r in conn.execute(
+        "SELECT item_id FROM dish_frames WHERE item_id IN (%s)"
+        % ",".join("?" * len(items)), [i["id"] for i in items])}
+    return {"has_post_frames": has,
+            "missing_items": sum(1 for i in items if i["id"] not in done)}

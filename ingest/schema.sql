@@ -42,7 +42,15 @@
 --     mention of it, with geocoded coordinates and (optionally) contact
 --     details. mentions stay per-review; places is what a map renders.
 --     Additive (CREATE TABLE).
-PRAGMA user_version = 11;
+-- v11: added posts.attempts — how many times Instagram refused a reel, so a
+--     permanently dead URL stops being retried forever.
+-- v12: added posts.segments, dish_frames and post_frames — the frames pass
+--     is the LAST read of the stored videos before they are deleted, so
+--     everything derived from a video now lives in the database or in the
+--     1 fps strip beside it: the transcript with timestamps (segments), the
+--     frame that best shows each dish (dish_frames), and one hero food frame
+--     and one venue frame per reel (post_frames). Additive.
+PRAGMA user_version = 12;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -62,7 +70,12 @@ CREATE TABLE IF NOT EXISTS posts (
     -- Failed tries. Deliberately NOT in POST_COLUMNS: upsert_post rewrites
     -- every column it knows about, so counting attempts there would reset
     -- the count on the very write that records the failure.
-    attempts          INTEGER NOT NULL DEFAULT 0
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    -- Transcript with timestamps: JSON [[from_s, to_s, text], ...], written
+    -- by `ingest frames`. The plain `transcript` column above has no timing,
+    -- and timing is what lets a frame be matched to the moment a dish is
+    -- named. Kept because the videos it came from are being deleted.
+    segments          TEXT
 );
 
 -- One row per extraction run (one `ingest url` / `reextract` call for a post).
@@ -164,4 +177,34 @@ CREATE TABLE IF NOT EXISTS places (
     contact_name    TEXT,              -- OSM's name for whatever it matched, to audit the guard
     resolved_at     TEXT,
     contacts_at     TEXT
+);
+
+-- ── frames ──────────────────────────────────────────────────────────
+-- One row per dish/drink item, written by `ingest frames`. Rows exist even
+-- when the dish is never on screen (shown = 0): "we looked and it isn't
+-- there" is the answer that stops a rerun from asking again. `t` is a whole
+-- second, so every pick also names a file in the reel's archive strip.
+-- `path` is relative to FRAMES_DIR and is NULL below STORE_MIN confidence.
+CREATE TABLE IF NOT EXISTS dish_frames (
+    item_id     INTEGER PRIMARY KEY REFERENCES items(id),
+    t           INTEGER,
+    confidence  REAL NOT NULL,
+    shown       INTEGER NOT NULL,
+    why         TEXT,
+    model       TEXT,
+    path        TEXT,
+    created_at  TEXT NOT NULL
+);
+
+-- One row per reel: the frame that best sells its food, and the frame that
+-- best shows the place. Extracted now because the videos are going away;
+-- nothing renders them yet.
+CREATE TABLE IF NOT EXISTS post_frames (
+    post_id     INTEGER PRIMARY KEY REFERENCES posts(id),
+    hero_t      INTEGER,
+    hero_conf   REAL,
+    venue_t     INTEGER,
+    venue_conf  REAL,
+    model       TEXT,
+    created_at  TEXT NOT NULL
 );
