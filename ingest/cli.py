@@ -1110,6 +1110,84 @@ def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
     print("\n" + ", ".join(f"{n} {k}" for k, n in sorted(tally.items())))
 
 
+def video_prunable(conn, row) -> bool:
+    """True when nothing else is left to take from this reel's video.
+
+    Three conditions, all on evidence rather than a flag:
+      1. a transcript with timestamps exists (or the reel has no speech),
+      2. the 1 fps archive strip is complete,
+      3. for a published content type, every current dish/drink item has a
+         dish_frames row and the post has a post_frames row.
+
+    Deliberately strict. Getting this wrong deletes an original that cannot
+    be re-fetched -- Instagram will not reliably serve these reels again.
+    """
+    if row["segments"] is None and not row["low_content"]:
+        return False
+    if not frames.strip_is_complete(row["shortcode"], row["duration_seconds"]):
+        return False
+    if row["content_type"] not in frames.PUBLISHED_TYPES:
+        return True
+    if not db.latest_items(conn, row["id"]):
+        return True
+    st = db.frame_state(conn, row["id"])
+    return st["has_post_frames"] and not st["missing_items"]
+
+
+def cmd_prune(conn, dry_run: bool, videos: bool = False) -> None:
+    """Reclaim disk. Two modes, and the second one is irreversible.
+
+    Default: delete leftover .wav files whose transcript is already stored.
+    New runs delete their own, so this is only a catch-up for old ones.
+
+    --videos: delete the .mp4 of every reel that has given up everything it
+    has (see video_prunable). This is the step the frames pass exists to
+    make safe. Back up reels.db and media/strips/ somewhere OFF this machine
+    first: together they are the archive, and the videos cannot be re-fetched.
+    """
+    if not videos:
+        wavs = sorted(fetch.MEDIA_DIR.glob("*.wav"))
+        keep = {r[0] for r in conn.execute(
+            "SELECT shortcode FROM posts WHERE transcript IS NULL OR transcript = ''")}
+        todo = [w for w in wavs if w.stem not in keep]
+        total = sum(w.stat().st_size for w in todo)
+        print(f"{len(todo)} of {len(wavs)} .wav files are transcribed "
+              f"({total / 1e9:.2f} GB)")
+        if dry_run:
+            print("dry run -- rerun without --dry-run to delete")
+            return
+        for w in todo:
+            w.unlink(missing_ok=True)
+        print(f"freed {total / 1e9:.2f} GB")
+        return
+
+    rows = conn.execute(
+        """SELECT p.id, p.shortcode, p.duration_seconds, p.low_content, p.segments,
+                  (SELECT e.content_type FROM extractions e
+                    WHERE e.post_id = p.id ORDER BY e.id DESC LIMIT 1) AS content_type
+             FROM posts p WHERE p.status = 'ok' ORDER BY p.id""").fetchall()
+    todo, held = [], 0
+    for r in rows:
+        v = fetch.video_path(r["shortcode"])
+        if v is None or v.suffix == ".wav":
+            continue
+        if video_prunable(conn, r):
+            todo.append(v)
+        else:
+            held += 1
+    total = sum(v.stat().st_size for v in todo)
+    print(f"{len(todo)} videos have given up everything ({total / 1e9:.1f} GB)")
+    print(f"{held} kept -- still missing a transcript, a complete strip, or frames")
+    if dry_run:
+        print("\ndry run -- nothing deleted. Back up reels.db and media/strips/ "
+              "off this machine, then rerun without --dry-run.")
+        return
+    for v in todo:
+        v.unlink(missing_ok=True)
+    print(f"freed {total / 1e9:.1f} GB -- the strips in "
+          f"{frames.STRIP_DIR} are now the only copy")
+
+
 SHEET_CSS = """
 body{font:14px -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;
   margin:0;padding:24px;background:#faf8f4;color:#1a1a1a}
@@ -1372,10 +1450,14 @@ def main() -> None:
                    help="where to write the page (default frames-sheet.html)")
 
     p = sub.add_parser("prune",
-                       help="delete transcribed reels' .wav files (whisper "
-                            "intermediates, ~3.4 MB each); videos are kept")
+                       help="delete transcribed reels' .wav files; with "
+                            "--videos, delete videos that have given up "
+                            "everything (see `ingest frames` first)")
     p.add_argument("--dry-run", action="store_true",
                    help="report what would be freed without deleting anything")
+    p.add_argument("--videos", action="store_true",
+                   help="delete the .mp4s themselves. IRREVERSIBLE -- back up "
+                        "reels.db and media/strips/ off this machine first")
 
     sub.add_parser("export",
                    help="TSV for the validation tracker's T1_Extraction tab "
@@ -1477,7 +1559,7 @@ def main() -> None:
         elif args.cmd == "frames-sheet":
             cmd_frames_sheet(conn, args.specs, args.out)
         elif args.cmd == "prune":
-            cmd_prune(conn, args.dry_run)
+            cmd_prune(conn, args.dry_run, args.videos)
         elif args.cmd == "export":
             cmd_export(conn)
         elif args.cmd == "export-verdicts":

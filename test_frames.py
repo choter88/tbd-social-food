@@ -344,6 +344,69 @@ def test_duplicate_dish_names() -> None:
 
 
 
+def test_video_prunable() -> None:
+    """A video may only be deleted once everything derived from it exists:
+    the transcript, a complete strip, and (for a published type) every
+    frame row. Missing any one of the three keeps the video."""
+    import os
+    import tempfile
+    from pathlib import Path
+    from ingest import cli, db, frames
+
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
+        frames.STRIP_DIR = Path(tmp) / "strips"
+        conn = db.connect()
+        conn.execute("INSERT INTO posts (id, url, shortcode, status, "
+                     "duration_seconds, low_content, segments) "
+                     "VALUES (1, 'u', 'AAA', 'ok', 10, 0, NULL)")
+        conn.execute("INSERT INTO extractions (id, post_id, content_type) "
+                     "VALUES (1, 1, 'restaurant_review')")
+        conn.execute("INSERT INTO mentions (id, extraction_id) VALUES (1, 1)")
+        conn.execute("INSERT INTO items (id, mention_id, item, item_type, stance) "
+                     "VALUES (10, 1, 'Tacos', 'dish', 'mentioned')")
+        conn.commit()
+
+        def row():
+            return conn.execute(
+                "SELECT p.id, p.shortcode, p.duration_seconds, p.low_content, "
+                "p.segments, (SELECT e.content_type FROM extractions e "
+                " WHERE e.post_id = p.id ORDER BY e.id DESC LIMIT 1) AS content_type "
+                "FROM posts p WHERE p.id = 1").fetchone()
+
+        assert cli.video_prunable(conn, row()) is False   # nothing done yet
+
+        conn.execute("UPDATE posts SET segments = '[]' WHERE id = 1")
+        conn.commit()
+        assert cli.video_prunable(conn, row()) is False   # no strip
+
+        d = frames.strip_dir_for("AAA")
+        d.mkdir(parents=True)
+        for i in range(9):
+            (d / f"{i:03d}.jpg").write_bytes(b"x")
+        assert cli.video_prunable(conn, row()) is False   # no frame rows
+
+        db.save_dish_frames(conn, 1, [{"item_id": 10, "t": 2, "confidence": 0.9,
+                                       "shown": True, "why": "", "path": "AAA/tacos.jpg"}],
+                            {"t": 2, "confidence": 0.9}, {"t": 1, "confidence": 0.2},
+                            "claude-haiku-4-5", "2026-09-09T00:00:00+00:00")
+        assert cli.video_prunable(conn, row()) is True    # all three present
+
+        # an unpublished type never needed a model call, so strip plus
+        # transcript is the whole bar for it
+        conn.execute("UPDATE extractions SET content_type = 'other' WHERE id = 1")
+        conn.execute("DELETE FROM post_frames")
+        conn.commit()
+        assert cli.video_prunable(conn, row()) is True
+
+        # a music-only reel has no transcript to wait for
+        conn.execute("UPDATE posts SET segments = NULL, low_content = 1 WHERE id = 1")
+        conn.commit()
+        assert cli.video_prunable(conn, row()) is True
+        conn.close()
+
+
+
 def main() -> None:
     test_schema()
     test_frame_rows()
@@ -357,6 +420,7 @@ def main() -> None:
     test_model_id()
     test_frames_todo()
     test_duplicate_dish_names()
+    test_video_prunable()
     print("all frames checks passed")
 
 
