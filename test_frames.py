@@ -228,9 +228,9 @@ def test_model_id() -> None:
     from ingest import frames
 
     os.environ.pop("FRAMES_MODEL", None)
-    assert frames.model_id() == frames.DEFAULT_MODEL == "claude-opus-5"
-    os.environ["FRAMES_MODEL"] = "claude-sonnet-5"
-    assert frames.model_id() == "claude-sonnet-5"
+    assert frames.model_id() == frames.DEFAULT_MODEL == "claude-sonnet-5"
+    os.environ["FRAMES_MODEL"] = "claude-opus-5"
+    assert frames.model_id() == "claude-opus-5"
     assert frames.model_id("claude-haiku-4-5") == "claude-haiku-4-5"
     os.environ.pop("FRAMES_MODEL", None)
 

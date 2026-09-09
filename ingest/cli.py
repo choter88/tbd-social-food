@@ -995,7 +995,10 @@ def frames_todo(conn, limit: int | None, post_id: int | None,
              ORDER BY p.id""", args).fetchall()
     todo = []
     for r in rows:
-        if fetch.video_path(r["shortcode"]) is None:
+        # A reel is workable from its archive strip alone once the video
+        # has been pruned -- that is the whole point of keeping the strip.
+        if (fetch.video_path(r["shortcode"]) is None
+                and not frames.strip_is_complete(r["shortcode"], r["duration_seconds"])):
             continue
         if force:
             todo.append(r)
@@ -1021,11 +1024,12 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
     """
     sc, pid = row["shortcode"], row["id"]
     video = fetch.video_path(sc)
-    if video is None:
+    have_strip = frames.strip_is_complete(sc, row["duration_seconds"])
+    if video is None and not have_strip:
         return "skipped"
 
     # 1. the archive strip -- the thing that replaces the video
-    if force or not frames.strip_is_complete(sc, row["duration_seconds"]):
+    if video is not None and (force or not have_strip):
         try:
             frames.build_strip(video, sc)
         except Exception as e:
@@ -1033,7 +1037,7 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
             return "failed"
 
     # 2. the transcript with timestamps
-    if row["segments"] is None and not row["low_content"]:
+    if row["segments"] is None and not row["low_content"] and video is not None:
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 wav = transcribe.to_wav(video, Path(tmp) / f"{sc}.wav")
@@ -1077,7 +1081,7 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
     dishes = [{"name": n, "quote": quotes.get(n, "")} for n in names]
     try:
         raw_reply, _ = frames.pick(row["caption"], segs, dishes,
-                                   frames.model_frames(video, times), model)
+                                   frames.model_frames(video, times, sc), model)
     except Exception as e:
         print(f"   pick failed: {e}")
         return "failed"

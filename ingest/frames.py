@@ -27,13 +27,18 @@ from pathlib import Path
 
 import anthropic
 
-# Chosen by the ten-reel three-model comparison (test_runs/sheet.html).
-# Haiku is confident and wrong in the way that shows: it returned a
-# storefront as a dish photo at 0.75, and a plain shaved-ice cone for
-# "strawberry shaved ice". Opus rarely makes that class of error. It scores
-# itself low, which is what FRAME_MIN in the site's export_db.py is tuned
-# for -- and that threshold is a republish, not a re-run.
-DEFAULT_MODEL = "claude-opus-5"
+# Sonnet 5, chosen for cost after the ten-reel comparison (test_runs/).
+# On the current prompt it publishes the same number of frames as Opus 5 at
+# FRAME_MIN and its median confidence is a shade higher. Judged by eye over
+# eight disagreements it lost five, won two and tied one: it is comparable on
+# ordinary dishes and wanders on the hard ones, where it drifts back to the
+# wide "prep" shots the prompt was tuned away from. About $63 for the corpus
+# against $168.
+#
+# This is not a one-way door. The frames pass rebuilds the model's input from
+# the 1 fps archive strip (see strip_model_frames), so a rerun on a different
+# model works even after `prune --videos` has deleted every original.
+DEFAULT_MODEL = "claude-sonnet-5"
 
 # Where the two kinds of output live. Both are overridable so the three-model
 # comparison can give each run its own frames directory while sharing one
@@ -197,14 +202,47 @@ def build_strip(video: Path, shortcode: str) -> int:
     return n
 
 
-def model_frames(video: Path, times: list[int]) -> list[tuple[int, bytes]]:
+def _downscale(src: Path) -> bytes | None:
+    """One archived frame at the size the model reads."""
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(src), "-vf",
+         f"scale=-2:{MODEL_FRAME_HEIGHT}", "-q:v", "6",
+         "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
+        capture_output=True, timeout=60)
+    return proc.stdout if proc.returncode == 0 and proc.stdout else None
+
+
+def strip_model_frames(shortcode: str, times: list[int]) -> list[tuple[int, bytes]]:
+    """The model's frames rebuilt from the archive strip.
+
+    This is what makes the frames pass repeatable after `prune --videos`.
+    The strip holds every second at the video's own resolution, so a rerun
+    on a different model reads exactly what the first run read -- without it
+    the choice of model would be frozen the moment the videos are deleted.
+    """
+    out = []
+    for t in times:
+        src = strip_frame(shortcode, t)
+        if src is None:
+            continue
+        blob = _downscale(src)
+        if blob:
+            out.append((t, blob))
+    return out
+
+
+def model_frames(video: Path | None, times: list[int],
+                 shortcode: str | None = None) -> list[tuple[int, bytes]]:
     """Downscaled JPEG bytes for each timestamp the model will see.
 
-    Cut from the video in one pass rather than read back from the strip and
-    re-encoded: the strip is the archive and is never modified here.
+    Cut from the video in one pass when there is a video, because one ffmpeg
+    call beats sixty. Falls back to the archive strip when the video is gone,
+    which is the state every reel ends up in.
     """
     if not times:
         return []
+    if video is None or not video.exists():
+        return strip_model_frames(shortcode, times) if shortcode else []
     stride = times[1] - times[0] if len(times) > 1 else 1
     proc = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(video),
@@ -213,7 +251,7 @@ def model_frames(video: Path, times: list[int]) -> list[tuple[int, bytes]]:
         capture_output=True, timeout=600,
     )
     if proc.returncode != 0 or not proc.stdout:
-        return []
+        return strip_model_frames(shortcode, times) if shortcode else []
     # image2pipe concatenates JPEGs; split on the SOI/EOI markers.
     blobs, data = [], proc.stdout
     start = data.find(b"\xff\xd8")

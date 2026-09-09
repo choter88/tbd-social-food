@@ -43,7 +43,7 @@ todo = cli.frames_todo(conn, None, None, False)
 calls = [r for r in todo if r['content_type'] in frames.PUBLISHED_TYPES
          and db.latest_items(conn, r['id'])]
 print(f"{len(todo)} reels need work; {len(calls)} of them need a model call")
-print(f"about ${len(calls) * 0.04:.0f} on Opus 5, roughly {len(calls) * 13 / 3600:.0f} hours")
+print(f"about ${len(calls) * 0.015:.0f} on Sonnet 5, roughly {len(calls) * 13 / 3600:.0f} hours")
 PY
 ```
 
@@ -119,3 +119,14 @@ row. Anything short of that is kept and reported.
 `FRAME_MIN` in the site's `src/export_db.py` decides which stored frames are
 *published*. Every pick and its confidence stays in `reels.db` regardless, so
 raising or lowering it is a rebuild, never a re-run of this pass.
+
+**The model is not a one-way door either.** `ingest frames` rebuilds the
+model's input from the 1 fps strip when the video is gone, so a rerun on a
+different model works after `prune --videos` has deleted every original:
+
+    FRAMES_MODEL=claude-opus-5 .venv/bin/ingest frames --force --limit 50
+
+Sonnet 5 is the default on cost. Opus 5 is roughly 2.7x the price and is
+better on the hard reels -- the ones where the dish is ambiguous or the
+creator shows several at once. If the published frames disappoint, rerunning
+a subset on Opus costs only the calls, never a re-download.
