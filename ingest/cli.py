@@ -8,6 +8,7 @@ import random
 import tempfile
 import base64
 import sqlite3
+import shutil
 import subprocess
 import sys
 import time
@@ -1256,11 +1257,26 @@ def cmd_frames_sheet(conn, specs: list[str], out: str) -> None:
              FROM posts p JOIN post_frames f ON f.post_id = p.id
             ORDER BY p.id""").fetchall()
 
-    def img(path: Path, extra: str = "") -> str:
+    # The page inlines every image so it can be sent or opened anywhere, so
+    # each one is downscaled to roughly what it is displayed at first. At
+    # full resolution the same page was 194 MB, which no browser will open.
+    tmp = tempfile.mkdtemp(prefix="frames-sheet-")
+
+    def scaled(path: Path, height: int) -> bytes:
+        """JPEG bytes at `height` px tall, or the original if ffmpeg balks."""
+        out = Path(tmp) / f"{abs(hash((str(path), height)))}.jpg"
+        if not out.exists():
+            subprocess.run(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(path),
+                 "-vf", f"scale=-2:{height}", "-q:v", "6", str(out)],
+                capture_output=True, timeout=60)
+        return out.read_bytes() if out.exists() else path.read_bytes()
+
+    def img(path: Path, height: int = 240) -> str:
         if not path.exists():
             return '<span class="none">no file</span>'
-        b64 = base64.standard_b64encode(path.read_bytes()).decode()
-        return f'<img src="data:image/jpeg;base64,{b64}"{extra}>'
+        b64 = base64.standard_b64encode(scaled(path, height)).decode()
+        return f'<img src="data:image/jpeg;base64,{b64}">'
 
     html = ["<!doctype html><meta charset=utf-8><title>Frame picks</title>",
             f"<style>{SHEET_CSS}</style>",
@@ -1275,7 +1291,7 @@ def cmd_frames_sheet(conn, specs: list[str], out: str) -> None:
                     'second or wider.</p>')
         strip = sorted(frames.strip_dir_for(sc).glob("*.jpg"))
         html.append('<div class="strip">' + "".join(
-            f"<figure>{img(f)}<figcaption>{int(f.stem)}s</figcaption></figure>"
+            f"<figure>{img(f, 96)}<figcaption>{int(f.stem)}s</figcaption></figure>"
             for f in strip) + "</div>")
 
         html.append("<table><tr><th>Dish</th>"
@@ -1330,6 +1346,7 @@ def cmd_frames_sheet(conn, specs: list[str], out: str) -> None:
     Path(out).write_text("\n".join(html), encoding="utf-8")
     for r in runs:
         r["conn"].close()
+    shutil.rmtree(tmp, ignore_errors=True)
     size = Path(out).stat().st_size
     print(f"wrote {out} ({size / 1e6:.1f} MB, {len(posts)} reels, "
           f"{len(runs)} models) -- open it in a browser")
