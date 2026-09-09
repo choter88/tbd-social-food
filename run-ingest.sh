@@ -87,6 +87,13 @@ ingest shrink
 # Both of these only touch places that are not already resolved, so a night
 # with no new restaurants costs nothing. Both commit per place and skip what
 # is done, so an interrupted run just picks up where it stopped next time.
+# The last pass over each stored video: a 1 fps archive strip, a transcript
+# with timestamps, and one frame per dish. Only touches reels that still
+# need it, so a night with nothing new costs nothing. This is what makes
+# `ingest prune --videos` safe -- which is still a by-hand step, never here.
+echo "--- frames ---"
+ingest frames
+
 echo "--- geocoding ---"
 ingest geocode
 
@@ -120,6 +127,13 @@ if [ -d "$NOMNOM/src" ]; then
     # enough on the map to show". Copying one as the other put creators on
     # the site with zero places and no logo.
     ingest export-roster > "$NOMNOM/src/creators.txt"
+    # The picked dish frames, for supabase/upload_frames.py to push to
+    # storage. Strips are NOT synced: they are the local archive that
+    # replaces the videos, not something the site serves.
+    if [ -d media/frames ]; then
+      mkdir -p "$NOMNOM/src/frames"
+      rsync -a --delete media/frames/ "$NOMNOM/src/frames/"
+    fi
     ( cd "$NOMNOM" && python3 src/export_db.py ) \
       || echo "export_db.py failed — demo.json/places.tsv are current, places.json is not"
   else
