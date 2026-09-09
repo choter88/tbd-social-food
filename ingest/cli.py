@@ -5,6 +5,9 @@ import csv
 import json
 import os
 import random
+import tempfile
+import base64
+import sqlite3
 import subprocess
 import sys
 import time
@@ -13,7 +16,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import collect, contacts, db, extract, fetch, geocode, pace, transcribe
+from . import collect, contacts, db, extract, fetch, frames, geocode, pace, transcribe
 
 
 def now_iso() -> str:
@@ -953,6 +956,160 @@ def cmd_export_places(conn) -> None:
     print(f"{len(rows)} places, {got} with coordinates", file=sys.stderr)
 
 
+def frames_todo(conn, limit: int | None, post_id: int | None,
+                force: bool) -> list:
+    """Posts that still want frame work, oldest first.
+
+    Done-ness is the existence of rows and files, never a single flag: a post
+    re-extracted since its last frames run has new item ids and no rows for
+    them, so it comes back on its own.
+    """
+    where, args = "", []
+    if post_id:
+        where, args = " AND p.id = ?", [post_id]
+    rows = conn.execute(
+        f"""SELECT p.id, p.shortcode, p.caption, p.duration_seconds,
+                   p.low_content, p.segments,
+                   (SELECT e.content_type FROM extractions e
+                     WHERE e.post_id = p.id ORDER BY e.id DESC LIMIT 1) AS content_type
+              FROM posts p
+             WHERE p.status = 'ok'{where}
+             ORDER BY p.id""", args).fetchall()
+    todo = []
+    for r in rows:
+        if fetch.video_path(r["shortcode"]) is None:
+            continue
+        if force:
+            todo.append(r)
+            continue
+        wants_call = (r["content_type"] in frames.PUBLISHED_TYPES
+                      and bool(db.latest_items(conn, r["id"])))
+        st = db.frame_state(conn, r["id"])
+        needs = (
+            (r["segments"] is None and not r["low_content"])
+            or not frames.strip_is_complete(r["shortcode"], r["duration_seconds"])
+            or (wants_call and (not st["has_post_frames"] or st["missing_items"]))
+        )
+        if needs:
+            todo.append(r)
+    return todo[:limit] if limit else todo
+
+
+def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
+    """One post: strip, transcript, and (for published types) the model call.
+
+    Returns a one-word outcome for the run summary. Never raises: one bad
+    reel must not end a run that has hours of others to get through.
+    """
+    sc, pid = row["shortcode"], row["id"]
+    video = fetch.video_path(sc)
+    if video is None:
+        return "skipped"
+
+    # 1. the archive strip -- the thing that replaces the video
+    if force or not frames.strip_is_complete(sc, row["duration_seconds"]):
+        try:
+            frames.build_strip(video, sc)
+        except Exception as e:
+            print(f"   strip failed: {e}")
+            return "failed"
+
+    # 2. the transcript with timestamps
+    if row["segments"] is None and not row["low_content"]:
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                wav = transcribe.to_wav(video, Path(tmp) / f"{sc}.wav")
+                segs = transcribe.segments(wav) if wav else []
+            conn.execute("UPDATE posts SET segments = ? WHERE id = ?",
+                         (json.dumps(segs, ensure_ascii=False), pid))
+            conn.commit()
+            row = dict(row, segments=json.dumps(segs, ensure_ascii=False))
+        except Exception as e:
+            # Not fatal: the caption and the frames still carry a lot, and a
+            # null segments column means the next run tries again.
+            print(f"   transcript failed: {e}")
+
+    if row["content_type"] not in frames.PUBLISHED_TYPES:
+        return "strip-only"
+    items = db.latest_items(conn, pid)
+    if not items:
+        return "strip-only"
+    if not force:
+        st = db.frame_state(conn, pid)
+        if st["has_post_frames"] and not st["missing_items"]:
+            return "done"
+
+    # 3. the model call
+    times = frames.model_times(row["duration_seconds"])
+    try:
+        segs = json.loads(row["segments"] or "[]")
+    except (TypeError, ValueError):
+        segs = []
+    # Unique names, because a roundup can name the same dish at ten
+    # different restaurants and dish_frames is keyed by item id: asking the
+    # model ten times would waste tokens, and writing the last id ten times
+    # would violate the primary key. One question per name, then the answer
+    # is fanned back out to every item that shares it.
+    by_name, quotes = {}, {}
+    for i in items:
+        by_name.setdefault(i["item"], []).append(i["id"])
+        if i["verbatim_quote"] and not quotes.get(i["item"]):
+            quotes[i["item"]] = i["verbatim_quote"]
+    names = list(by_name)          # dicts preserve insertion order
+    dishes = [{"name": n, "quote": quotes.get(n, "")} for n in names]
+    try:
+        raw_reply, _ = frames.pick(row["caption"], segs, dishes,
+                                   frames.model_frames(video, times), model)
+    except Exception as e:
+        print(f"   pick failed: {e}")
+        return "failed"
+
+    out = frames.normalize(raw_reply, names, times)
+    rows, kept = [], 0
+    for p in out["picks"]:
+        path = None
+        if p["shown"] and p["confidence"] >= frames.STORE_MIN:
+            path = frames.store_frame(sc, p["t"], frames.slug(p["dish"]))
+            kept += 1 if path else 0
+        # one row per item, so every item of the latest extraction has an
+        # answer and frame_state can ever report the post finished
+        for item_id in by_name[p["dish"]]:
+            rows.append({"item_id": item_id, "t": p["t"],
+                         "confidence": p["confidence"], "shown": p["shown"],
+                         "why": p["why"], "path": path})
+    for key in ("hero", "venue"):
+        f = out[key]
+        if f["t"] is not None and f["confidence"] >= frames.STORE_MIN:
+            frames.store_frame(sc, f["t"], key)
+    db.save_dish_frames(conn, pid, rows, out["hero"], out["venue"],
+                        frames.model_id(model), now_iso())
+    print(f"   {kept}/{len(names)} dishes framed")
+    return "done"
+
+
+def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
+               model: str | None) -> None:
+    """Strip, transcribe and frame every reel that still needs it.
+
+    This is the last pass over the stored videos: after it, `prune --videos`
+    can delete them. Safe to interrupt and rerun -- finished posts are
+    skipped, and a post is only finished once its rows and files all exist.
+    """
+    todo = frames_todo(conn, limit, post_id, force)
+    if not todo:
+        print("nothing to do -- every reel with a video already has its "
+              "strip, transcript and frames")
+        return
+    mid = frames.model_id(model)
+    print(f"{len(todo)} reels to process with {mid}")
+    tally = {}
+    for i, row in enumerate(todo, 1):
+        print(f"[{i}/{len(todo)}] {row['shortcode']}", flush=True)
+        outcome = run_frames_for_post(conn, row, model, force)
+        tally[outcome] = tally.get(outcome, 0) + 1
+    print("\n" + ", ".join(f"{n} {k}" for k, n in sorted(tally.items())))
+
+
 def cmd_status(conn) -> None:
     total = conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0]
     print(f"posts: {total}")
@@ -1066,6 +1223,16 @@ def main() -> None:
     p.add_argument("--dry-run", action="store_true",
                    help="report how much is oversized without re-encoding")
 
+    p = sub.add_parser("frames",
+                       help="strip, transcribe with timestamps, and pick a "
+                            "frame per dish -- the last pass over the videos")
+    p.add_argument("--limit", type=int, help="only do the first N")
+    p.add_argument("--post-id", type=int, help="just this post")
+    p.add_argument("--force", action="store_true",
+                   help="redo posts that already have frames")
+    p.add_argument("--model",
+                   help="override FRAMES_MODEL for this run, e.g. claude-opus-5")
+
     p = sub.add_parser("prune",
                        help="delete transcribed reels' .wav files (whisper "
                             "intermediates, ~3.4 MB each); videos are kept")
@@ -1167,6 +1334,8 @@ def main() -> None:
             cmd_contacts(conn, args.limit, args.sleep)
         elif args.cmd == "shrink":
             cmd_shrink(conn, args.limit, args.dry_run)
+        elif args.cmd == "frames":
+            cmd_frames(conn, args.limit, args.post_id, args.force, args.model)
         elif args.cmd == "prune":
             cmd_prune(conn, args.dry_run)
         elif args.cmd == "export":

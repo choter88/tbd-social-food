@@ -348,3 +348,25 @@ def pick(caption, segments, dishes, frames_bytes,
         raise RuntimeError("model response truncated at max_tokens")
     raw = next(b.text for b in resp.content if b.type == "text")
     return json.loads(raw), raw
+
+
+# The content types the site publishes (cli.DEFAULT_TYPES). Only these need a
+# model call; everything else still gets a strip and a transcript, because
+# the video is about to be deleted either way.
+PUBLISHED_TYPES = ("restaurant_review", "fast_food", "grocery_find")
+
+
+def store_frame(shortcode: str, t, name: str) -> str | None:
+    """Copy one archived frame to the publishable frames tree.
+
+    A copy, not a re-encode: the strip is already at the video's own
+    resolution and quality, and re-encoding a JPEG only loses detail.
+    Returns the key relative to FRAMES_DIR, or None if the frame is missing.
+    """
+    src = strip_frame(shortcode, t)
+    if src is None:
+        return None
+    dest = FRAMES_DIR / shortcode / f"{name}.jpg"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(src.read_bytes())
+    return f"{shortcode}/{name}.jpg"

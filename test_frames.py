@@ -236,6 +236,114 @@ def test_model_id() -> None:
 
 
 
+def test_frames_todo() -> None:
+    """Selection: a post with a video and unfinished frame work is picked;
+    one that is complete is not; --force ignores completion."""
+    import os
+    import tempfile
+    from pathlib import Path
+    from ingest import cli, db, fetch, frames
+
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
+        media = Path(tmp) / "media"
+        media.mkdir()
+        fetch.MEDIA_DIR = media
+        frames.STRIP_DIR = Path(tmp) / "strips"
+        conn = db.connect()
+
+        # two posts, both with a video on disk
+        for pid, sc in ((1, "AAA"), (2, "BBB")):
+            conn.execute("INSERT INTO posts (id, url, shortcode, status, "
+                         "duration_seconds, segments) VALUES (?, ?, ?, 'ok', 10, NULL)",
+                         (pid, f"u{pid}", sc))
+            (media / f"{sc}.mp4").write_bytes(b"x")
+            conn.execute("INSERT INTO extractions (id, post_id, content_type) "
+                         "VALUES (?, ?, 'restaurant_review')", (pid, pid))
+            conn.execute("INSERT INTO mentions (id, extraction_id) VALUES (?, ?)",
+                         (pid, pid))
+            conn.execute("INSERT INTO items (id, mention_id, item, item_type, "
+                         "stance) VALUES (?, ?, 'Tacos', 'dish', 'mentioned')",
+                         (pid * 10, pid))
+        # a third post has no video on disk
+        conn.execute("INSERT INTO posts (id, url, shortcode, status, "
+                     "duration_seconds) VALUES (3, 'u3', 'CCC', 'ok', 10)")
+        conn.commit()
+
+        todo = cli.frames_todo(conn, None, None, False)
+        assert [r["shortcode"] for r in todo] == ["AAA", "BBB"], \
+            [r["shortcode"] for r in todo]
+
+        # finish post 1 completely: segments, a strip, and both frame tables
+        conn.execute("UPDATE posts SET segments = '[]' WHERE id = 1")
+        conn.commit()
+        d = frames.strip_dir_for("AAA")
+        d.mkdir(parents=True)
+        for i in range(9):
+            (d / f"{i:03d}.jpg").write_bytes(b"x")
+        db.save_dish_frames(conn, 1, [{"item_id": 10, "t": 2, "confidence": 0.9,
+                                       "shown": True, "why": "", "path": "AAA/tacos.jpg"}],
+                            {"t": 2, "confidence": 0.9}, {"t": 1, "confidence": 0.4},
+                            "claude-haiku-4-5", "2026-09-09T00:00:00+00:00")
+
+        assert [r["shortcode"] for r in cli.frames_todo(conn, None, None, False)] == ["BBB"]
+        # --force brings a finished post back
+        assert [r["shortcode"] for r in cli.frames_todo(conn, None, None, True)] == \
+            ["AAA", "BBB"]
+        # --post-id narrows to one
+        assert [r["shortcode"] for r in cli.frames_todo(conn, None, 2, False)] == ["BBB"]
+        conn.close()
+
+
+def test_duplicate_dish_names() -> None:
+    """A roundup can name the same dish at ten restaurants. The model is
+    asked once per unique name and every item sharing it gets a row --
+    otherwise the primary key collides and the post is never finished."""
+    import os
+    import tempfile
+    from ingest import db, frames
+
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = os.path.join(tmp, "dup.db")
+        conn = db.connect()
+        conn.execute("INSERT INTO posts (id, url, shortcode, status) "
+                     "VALUES (1, 'u', 'DUP', 'ok')")
+        conn.execute("INSERT INTO extractions (id, post_id, content_type) "
+                     "VALUES (1, 1, 'restaurant_review')")
+        conn.execute("INSERT INTO mentions (id, extraction_id) VALUES (1, 1)")
+        for i in (10, 11, 12):
+            conn.execute("INSERT INTO items (id, mention_id, item, item_type, "
+                         "stance) VALUES (?, 1, 'Breakfast Burrito', 'dish', "
+                         "'mentioned')", (i,))
+        conn.commit()
+
+        items = db.latest_items(conn, 1)
+        by_name = {}
+        for i in items:
+            by_name.setdefault(i["item"], []).append(i["id"])
+        names = list(by_name)
+        assert names == ["Breakfast Burrito"], names          # asked once
+        assert by_name["Breakfast Burrito"] == [10, 11, 12]   # answered thrice
+
+        out = frames.normalize(
+            {"picks": [{"dish": "Breakfast Burrito", "t": 4, "confidence": 0.9,
+                        "shown": True, "why": "held up"}],
+             "hero": {"t": 4, "confidence": 0.9}, "venue": {"t": 0, "confidence": 0.1}},
+            names, [0, 2, 4, 6])
+        rows = [{"item_id": iid, "t": p["t"], "confidence": p["confidence"],
+                 "shown": p["shown"], "why": p["why"], "path": "DUP/breakfast-burrito.jpg"}
+                for p in out["picks"] for iid in by_name[p["dish"]]]
+        assert len(rows) == 3, rows
+        db.save_dish_frames(conn, 1, rows, out["hero"], out["venue"],
+                            "claude-haiku-4-5", "2026-09-09T00:00:00+00:00")
+
+        # every item answered, so the post can actually reach "done"
+        assert db.frame_state(conn, 1) == {"has_post_frames": True,
+                                           "missing_items": 0}
+        conn.close()
+
+
+
 def main() -> None:
     test_schema()
     test_frame_rows()
@@ -247,6 +355,8 @@ def main() -> None:
     test_strip_completeness()
     test_build_content()
     test_model_id()
+    test_frames_todo()
+    test_duplicate_dish_names()
     print("all frames checks passed")
 
 
