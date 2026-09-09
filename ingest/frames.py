@@ -27,7 +27,13 @@ from pathlib import Path
 
 import anthropic
 
-DEFAULT_MODEL = "claude-haiku-4-5"
+# Chosen by the ten-reel three-model comparison (test_runs/sheet.html).
+# Haiku is confident and wrong in the way that shows: it returned a
+# storefront as a dish photo at 0.75, and a plain shaved-ice cone for
+# "strawberry shaved ice". Opus rarely makes that class of error. It scores
+# itself low, which is what FRAME_MIN in the site's export_db.py is tuned
+# for -- and that threshold is a republish, not a re-run.
+DEFAULT_MODEL = "claude-opus-5"
 
 # Where the two kinds of output live. Both are overridable so the three-model
 # comparison can give each run its own frames directory while sharing one
@@ -273,13 +279,22 @@ in it is most of the appeal.
 For each dish in the list, return the timestamp of the frame that best sells
 THAT dish.
 
-- People are good. Someone eating the dish, holding it up to camera, being
-  handed it, or reacting to it is usually BETTER than the same dish sitting
-  alone on a table. Faces, hands and a bite mid-air are appetite, not
-  clutter. Do not avoid them.
+- The dish must be a MAIN SUBJECT of the frame. This photo is shown at
+  thumbnail size beside the dish's name, so if someone squinting at a
+  postage stamp could not tell what they are looking at, it is the wrong
+  frame. Prefer a closer frame of the dish over a wider one that merely
+  contains it.
+- People are good, when they are PRESENTING the dish: holding it up to
+  camera, biting into it, lifting a spoonful, pulling it apart, being handed
+  it. That reads as appetite and it makes the dish bigger in frame, not
+  smaller. Prefer it over the same dish sitting alone on a table.
+- A person merely being in shot is NOT a reason to pick a frame. If the
+  dish has shrunk to something incidental at the edge of a wide table or
+  restaurant scene, that frame is worse than a plain close-up of the dish,
+  however lively it looks. Presenting good, present neutral.
 - Other food in the frame is fine, and often better -- a full table says the
   place has range. What matters is that the dish you were asked about is
-  prominent enough to pick out, not that it is the only thing there.
+  still the thing the eye lands on, not that it is the only thing there.
 - On-screen text is part of this medium. A frame with the creator's caption
   or the restaurant name across it is fine, and sometimes better. Reject it
   only when the text actually covers the food.
@@ -297,9 +312,9 @@ THAT dish.
   seconds of showing it. The frame does not have to be at the exact moment
   they say the name.
 - confidence is 0 to 1: how sure you are that the frame you picked shows
-  this specific dish and not a different one. Be strict about identity. Do
-  not lower it because people or other dishes are in shot -- that is not a
-  fault.
+  this specific dish and not a different one, clearly enough to recognise
+  small. Be strict about identity. Do not lower it because people or other
+  dishes are in shot -- that is not a fault.
 - why is one short line saying what is in the frame you picked.
 
 Also return two whole-reel frames:
