@@ -596,7 +596,8 @@ def cmd_add(conn, handles: list[str], push: bool) -> None:
             f.write(h + "\n")
     for h in added:
         never = db.creator_state(conn, h) is None
-        print(f"added @{h}" + (" (first run will take the newest 200 reels)"
+        print(f"added @{h}" + (f" (first run will take the newest "
+                               f"{collect.FIRST_RUN_LIMIT} reels)"
                                if never else " (already have some of their reels)"))
 
     if not push:
@@ -617,7 +618,8 @@ def cmd_add(conn, handles: list[str], push: bool) -> None:
     print(f"pushed — the next scheduled run will pick up {len(added)} new creator(s)")
 
 
-def build_plan(conn, handles: list[str], limit: int | None) -> tuple[list[tuple], set]:
+def build_plan(conn, handles: list[str], limit: int | None,
+               force_limit: bool = False) -> tuple[list[tuple], set]:
     """(handle, how-many-to-scroll) per creator, plus the never-harvested set.
 
     Depth is decided per creator, not globally: a handle we have never
@@ -627,7 +629,10 @@ def build_plan(conn, handles: list[str], limit: int | None) -> tuple[list[tuple]
     """
     plan, fresh = [], set()
     for h in handles:
-        if limit is not None:
+        if force_limit:
+            # a deep pass treats every creator as unharvested
+            plan.append((h, limit or collect.FIRST_RUN_LIMIT))
+        elif limit is not None:
             plan.append((h, limit))          # explicit override wins
         elif db.creator_state(conn, h) is None:
             plan.append((h, collect.FIRST_RUN_LIMIT))
@@ -656,7 +661,7 @@ def read_handles(handles: list[str], from_file: str | None) -> list[str]:
 
 
 def cmd_collect(conn, handles: list[str], from_file: str | None,
-                limit: int | None, browser: str | None) -> None:
+                limit: int | None, browser: str | None, deep: bool = False) -> None:
     """Print reel URLs for each creator, with a # comment naming each one.
 
     How deep to scroll is decided per creator, not globally: a handle we have
@@ -672,13 +677,21 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
         print("no creators given — pass handles or --from a file", file=sys.stderr)
         return
 
-    plan, fresh = build_plan(conn, handles, limit)
+    plan, fresh = build_plan(conn, handles, limit, force_limit=deep)
     # Walk the roster in a different order every night. Visiting 40 profiles
     # in the same sequence at the same hour is a signature on its own, and a
     # run cut short then always stops on the same tail of the list -- this
     # spreads that loss around instead.
     random.shuffle(plan)
-    known = frozenset(db.known_shortcodes(conn))
+    # Catch-up stops the scroll once it meets reels already ingested, which is
+    # what makes a nightly pass cheap -- and exactly what prevents reaching
+    # further back than the last pass did. --deep hides those, so the scroll
+    # runs to the limit. Re-collected URLs cost nothing: batch skips any reel
+    # already fetched.
+    known = frozenset() if deep else frozenset(db.known_shortcodes(conn))
+    if deep:
+        print("deep: ignoring the catch-up watermark, scrolling to the limit",
+              file=sys.stderr)
     for h, lim in plan:
         kind = ("first run" if h in fresh else
                 "explicit limit" if limit is not None else "incremental")
@@ -1124,6 +1137,9 @@ def main() -> None:
                    help="file collected URLs accumulate in (default: %(default)s)")
     p.add_argument("--browser", default=default_browser,
                    help="browser to read Instagram cookies from (default: %(default)s)")
+    p.add_argument("--deep", action="store_true",
+                   help="ignore the catch-up watermark and scroll every "
+                        "creator to the limit (backfill older reels)")
 
     p = sub.add_parser("add",
                        help="add creator handles to creators.txt, then commit "
@@ -1142,13 +1158,17 @@ def main() -> None:
                    help="file of usernames, one per line (# comments allowed)")
     p.add_argument("--limit", type=int,
                    help="force newest N reels per creator, overriding the "
-                        "automatic choice (newest 200 for a creator never "
+                        "automatic choice (newest FIRST_RUN_LIMIT for a creator never "
                         "harvested, otherwise scroll only until reaching "
                         "reels already in the database)")
     p.add_argument("--browser", default=default_browser,
                    help="borrow the Instagram login from this browser's cookies "
                         "(default: %(default)s); --browser '' to skip and use "
                         "the collect window's own session")
+    p.add_argument("--deep", action="store_true",
+                   help="ignore the catch-up watermark and scroll every "
+                        "creator to the limit -- for backfilling reels older "
+                        "than the first pass reached")
 
     args = parser.parse_args()
     conn = db.connect()
@@ -1189,6 +1209,6 @@ def main() -> None:
             cmd_run(conn, args.from_file, args.urls, args.browser)
         elif args.cmd == "collect":
             cmd_collect(conn, args.handles, args.from_file, args.limit,
-                        args.browser)
+                        args.browser, args.deep)
     finally:
         conn.close()
