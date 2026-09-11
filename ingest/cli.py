@@ -660,6 +660,29 @@ def read_handles(handles: list[str], from_file: str | None) -> list[str]:
     return [h.lstrip("@") for h in handles]
 
 
+def known_for_catchup(conn, urls_path: str | None = "urls.txt") -> frozenset:
+    """Shortcodes the scroll should treat as already seen.
+
+    Not just reels in `posts`. A URL sitting in urls.txt waiting to be
+    fetched is equally known -- we do not need to find it again. Keying
+    catch-up on `posts` alone means a big collection run that outpaces
+    fetching makes every creator look untouched, so every pass re-scrolls
+    the whole catalog and starves the fetching that would have fixed it.
+    Seen this twice now: once as a profile climbing past 675 urls, once as
+    a fetch rate of 5/hour against a 14k backlog.
+    """
+    known = set(db.known_shortcodes(conn))
+    if urls_path and Path(urls_path).exists():
+        for line in Path(urls_path).read_text().splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            sc = fetch.parse_shortcode(line)
+            if sc:
+                known.add(sc)
+    return frozenset(known)
+
+
 def cmd_collect(conn, handles: list[str], from_file: str | None,
                 limit: int | None, browser: str | None, deep: bool = False) -> None:
     """Print reel URLs for each creator, with a # comment naming each one.
@@ -688,7 +711,7 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
     # further back than the last pass did. --deep hides those, so the scroll
     # runs to the limit. Re-collected URLs cost nothing: batch skips any reel
     # already fetched.
-    known = frozenset() if deep else frozenset(db.known_shortcodes(conn))
+    known = frozenset() if deep else known_for_catchup(conn)
     if deep:
         print("deep: ignoring the catch-up watermark, scrolling to the limit",
               file=sys.stderr)
@@ -769,7 +792,7 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
         return
     plan, fresh = build_plan(conn, handles, None)
     random.shuffle(plan)
-    known = frozenset(db.known_shortcodes(conn))
+    known = known_for_catchup(conn, path)
 
     # Anything collected on an earlier run but never fetched. Shuffled for
     # the same reason batch shuffles: the file is grouped by creator.
