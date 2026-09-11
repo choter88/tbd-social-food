@@ -170,6 +170,12 @@ ingest collect --from creators.txt >> urls.txt
 # --limit forces a fixed count and overrides both.
 ingest collect somehandle --limit 500 >> urls.txt
 
+# backfill: --deep hides the catch-up watermark, so the scroll runs to the
+# limit instead of stopping at reels already ingested. This is how a creator
+# harvested at an older, shallower FIRST_RUN_LIMIT gets their back catalog.
+# Re-collected URLs cost nothing -- batch skips any reel already fetched.
+ingest collect --from creators.txt --deep --limit 300 >> urls.txt
+
 # collect and fetch interleaved, in short bouts, instead of as two long
 # phases -- this is what the scheduled run uses. A couple of profiles, then
 # a handful of their reels, browser opened and closed around each bout.
@@ -450,6 +456,27 @@ GUI session — so **the machine must be logged in** (locked screen is fine,
 logged out is not). And launchd's PATH does not include Homebrew, which is
 why the plist sets it explicitly; without that, ffmpeg and whisper-cli are
 not found.
+
+## Starting a run from another machine
+
+`ingest collect` drives a visible browser, so it needs the Mac's logged-in
+GUI session -- an SSH shell is not one, and starting `run-ingest.sh` directly
+over SSH gives a Playwright that cannot open a window. Ask launchd to run the
+agent instead: it already lives in that session.
+
+    ssh choclaw@mini.local 'launchctl kickstart gui/$(id -u)/com.reelingest.daily'
+
+Same job as the 03:00 trigger, started now. The lock still applies, so this
+is a no-op while a run is in progress rather than a second overlapping one.
+`-k` (`kickstart -k`) would kill a running job and restart it -- rarely what
+you want mid-collection.
+
+Watching it from here:
+
+    ssh choclaw@mini.local 'tail -f ~/tbd-social-food/scheduled.log'
+
+If `mini.local` hangs, use the IPv4 address: mDNS resolving to a link-local
+IPv6 address has stalled every transfer this project has tried.
 
 ## Publishing to the site repo
 

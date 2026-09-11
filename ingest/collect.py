@@ -50,7 +50,9 @@ IDLE_ROUNDS = 8
 KNOWN_RUN_TO_STOP = 8
 
 # How many recent reels to take from a creator we have never harvested.
-FIRST_RUN_LIMIT = 100
+# Env-overridable because the right depth changes with intent: a routine
+# nightly pass wants the recent few, a deliberate backfill wants the catalog.
+FIRST_RUN_LIMIT = int(os.environ.get("FIRST_RUN_LIMIT", "300"))
 
 
 def browser_cookies(browser: str) -> list[dict]:
