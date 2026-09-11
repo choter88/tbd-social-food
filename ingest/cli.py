@@ -1025,8 +1025,33 @@ MAPPED = """AND EXISTS (
            AND pl.lat IS NOT NULL)"""
 
 
+def published_shortcodes(path: str) -> frozenset:
+    """Shortcodes of every clip in a built site index (places.json).
+
+    The site decides what reaches it by rules this repo does not model: its
+    own roster, its KEEP_TYPES, a MIN_PLACES prune, and -- the one that
+    actually bites -- ZIP and city centroid fallbacks that place a restaurant
+    our geocoder could not. The last build had 2,178 such places out of
+    5,714, so a "does it have coordinates here" test silently skips more than
+    a third of what is published.
+
+    Rather than re-derive those rules and drift from them, read the answer.
+    """
+    data = json.loads(Path(path).read_text())
+    places = data.get("places", data) if isinstance(data, dict) else data
+    places = list(places.values()) if isinstance(places, dict) else places
+    out = set()
+    for p in places:
+        for c in p.get("clips") or []:
+            sc = fetch.parse_shortcode(c.get("url") or "")
+            if sc:
+                out.add(sc)
+    return frozenset(out)
+
+
 def frames_todo(conn, limit: int | None, post_id: int | None,
-                force: bool, everything: bool = False) -> list:
+                force: bool, everything: bool = False,
+                published: str | None = None) -> list:
     """Posts that still want frame work, oldest first.
 
     Done-ness is the existence of rows and files, never a single flag: a post
@@ -1038,8 +1063,12 @@ def frames_todo(conn, limit: int | None, post_id: int | None,
     a re-extraction gives it somewhere to appear.
     """
     where, args = "", []
+    keep = None
     if post_id:
         where, args = " AND p.id = ?", [post_id]
+    elif published:
+        keep = published_shortcodes(published)
+        print(f"{len(keep)} reels are published in {published}", file=sys.stderr)
     elif not everything:
         where = " " + MAPPED
     rows = conn.execute(
@@ -1052,6 +1081,8 @@ def frames_todo(conn, limit: int | None, post_id: int | None,
              ORDER BY p.id""", args).fetchall()
     todo = []
     for r in rows:
+        if keep is not None and r["shortcode"] not in keep:
+            continue
         # A reel is workable from its archive strip alone once the video
         # has been pruned -- that is the whole point of keeping the strip.
         if (fetch.video_path(r["shortcode"]) is None
@@ -1174,13 +1205,15 @@ def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
     can delete them. Safe to interrupt and rerun -- finished posts are
     skipped, and a post is only finished once its rows and files all exist.
     """
-    todo = frames_todo(conn, limit, post_id, force, everything)
+    todo = frames_todo(conn, limit, post_id, force, everything, published)
     if not todo:
         print("nothing to do -- every reel with a video already has its "
               "strip, transcript and frames")
         return
     mid = frames.model_id(model)
-    scope = "every reel" if everything else "reels that reach the map"
+    scope = ("every reel" if everything else
+             f"reels published in {published}" if published else
+             "reels with a geocoded place")
     print(f"{len(todo)} reels to process with {mid} ({scope})")
     tally = {}
     for i, row in enumerate(todo, 1):
@@ -1536,6 +1569,11 @@ def main() -> None:
                    help="redo posts that already have frames")
     p.add_argument("--model",
                    help="override FRAMES_MODEL for this run, e.g. claude-opus-5")
+    p.add_argument("--published", metavar="PLACES_JSON",
+                   help="the site's built index -- do exactly the reels it "
+                        "publishes. More inclusive than the local geocoded "
+                        "test, which misses places the site resolves by ZIP "
+                        "or city centroid")
     p.add_argument("--all", action="store_true",
                    help="include reels that do not reach the map. One model "
                         "call each and nowhere to show the result, so this is "
@@ -1663,7 +1701,7 @@ def main() -> None:
             cmd_shrink(conn, args.limit, args.dry_run)
         elif args.cmd == "frames":
             cmd_frames(conn, args.limit, args.post_id, args.force, args.model,
-                       args.all)
+                       args.all, args.published)
         elif args.cmd == "frames-sheet":
             cmd_frames_sheet(conn, args.specs, args.out)
         elif args.cmd == "prune":
