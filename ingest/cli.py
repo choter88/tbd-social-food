@@ -1010,17 +1010,38 @@ def cmd_export_places(conn) -> None:
     print(f"{len(rows)} places, {got} with coordinates", file=sys.stderr)
 
 
+# A reel earns the frames pass by reaching the map. Its dish frames exist to
+# sit beside a dish on a place page, so a reel whose restaurant never resolved
+# to coordinates has nowhere to show them -- and the pass costs one model call
+# per reel, which across a whole corpus is the difference between a few
+# hundred dollars and a few thousand.
+MAPPED = """AND EXISTS (
+        SELECT 1 FROM mentions m
+          JOIN extractions e2 ON e2.id = m.extraction_id
+          JOIN places pl ON pl.place_key =
+               lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+         WHERE e2.post_id = p.id
+           AND e2.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
+           AND pl.lat IS NOT NULL)"""
+
+
 def frames_todo(conn, limit: int | None, post_id: int | None,
-                force: bool) -> list:
+                force: bool, everything: bool = False) -> list:
     """Posts that still want frame work, oldest first.
 
     Done-ness is the existence of rows and files, never a single flag: a post
     re-extracted since its last frames run has new item ids and no rows for
     them, so it comes back on its own.
+
+    Limited to reels that reach the map unless `everything`. An unmapped reel
+    keeps its video, so nothing is lost -- it simply waits until geocoding or
+    a re-extraction gives it somewhere to appear.
     """
     where, args = "", []
     if post_id:
         where, args = " AND p.id = ?", [post_id]
+    elif not everything:
+        where = " " + MAPPED
     rows = conn.execute(
         f"""SELECT p.id, p.shortcode, p.caption, p.duration_seconds,
                    p.low_content, p.segments,
@@ -1146,20 +1167,21 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
 
 
 def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
-               model: str | None) -> None:
+               model: str | None, everything: bool = False) -> None:
     """Strip, transcribe and frame every reel that still needs it.
 
     This is the last pass over the stored videos: after it, `prune --videos`
     can delete them. Safe to interrupt and rerun -- finished posts are
     skipped, and a post is only finished once its rows and files all exist.
     """
-    todo = frames_todo(conn, limit, post_id, force)
+    todo = frames_todo(conn, limit, post_id, force, everything)
     if not todo:
         print("nothing to do -- every reel with a video already has its "
               "strip, transcript and frames")
         return
     mid = frames.model_id(model)
-    print(f"{len(todo)} reels to process with {mid}")
+    scope = "every reel" if everything else "reels that reach the map"
+    print(f"{len(todo)} reels to process with {mid} ({scope})")
     tally = {}
     for i, row in enumerate(todo, 1):
         print(f"[{i}/{len(todo)}] {row['shortcode']}", flush=True)
@@ -1514,6 +1536,10 @@ def main() -> None:
                    help="redo posts that already have frames")
     p.add_argument("--model",
                    help="override FRAMES_MODEL for this run, e.g. claude-opus-5")
+    p.add_argument("--all", action="store_true",
+                   help="include reels that do not reach the map. One model "
+                        "call each and nowhere to show the result, so this is "
+                        "opt-in; unmapped reels keep their video and wait")
 
     p = sub.add_parser("frames-sheet",
                        help="one HTML page comparing runs' picks side by side "
@@ -1636,7 +1662,8 @@ def main() -> None:
         elif args.cmd == "shrink":
             cmd_shrink(conn, args.limit, args.dry_run)
         elif args.cmd == "frames":
-            cmd_frames(conn, args.limit, args.post_id, args.force, args.model)
+            cmd_frames(conn, args.limit, args.post_id, args.force, args.model,
+                       args.all)
         elif args.cmd == "frames-sheet":
             cmd_frames_sheet(conn, args.specs, args.out)
         elif args.cmd == "prune":
