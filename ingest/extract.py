@@ -16,6 +16,7 @@ import base64
 import json
 import time
 import os
+from pathlib import Path
 
 import anthropic
 
@@ -109,7 +110,7 @@ SCHEMA = {
 
 # The location rules get the most prompt space because location feeds the
 # downstream map, and reviewers often only put it in the caption or on screen.
-SYSTEM = """You extract structured data about restaurant reviews from Instagram Reels.
+BASE_SYSTEM = """You extract structured data about restaurant reviews from Instagram Reels.
 You get video frames sampled from across the reel, the caption, and the audio
 transcript. On-screen text in the frames often holds the restaurant name and
 location — read the frames carefully. Fill in every field.
@@ -242,6 +243,12 @@ Whole-reel rules:
   sponsorship disclosure. A specific, mixed, or lukewarm review scores high
   even if mostly positive."""
 
+# Few-shot block from the extraction eval's v2 (2026-09-11): it lifts the prompt
+# over Haiku's 4,096-token cache floor, and cached it ran 23% cheaper per reel
+# with no measurable quality change. Edit it and every call re-writes the cache.
+FEWSHOT = Path(__file__).with_name("fewshot.txt").read_text()
+SYSTEM = BASE_SYSTEM + "\n\n" + FEWSHOT
+
 
 def model_id() -> str:
     return os.environ.get("EXTRACT_MODEL", DEFAULT_MODEL)
@@ -249,7 +256,7 @@ def model_id() -> str:
 
 def extract(caption: str | None, transcript: str | None,
             frames: list[bytes] = (), *, model: str | None = None,
-            system: str | None = None, cache: bool = False,
+            system: str | None = None, cache: bool = True,
             effort: str | None = None, meta: dict | None = None) -> tuple[dict, str, str]:
     """Returns (parsed fields, raw model response text, model id).
 

@@ -28,7 +28,7 @@ from ingest import db, extract, fetch
 ROOT = Path(".claude/hillclimb/extract")
 CASES = Path("eval/cases.proposed.tsv")
 GOLD = Path("eval/gold.tsv")
-FEWSHOT = Path("eval/fewshot.txt")
+FEWSHOT = Path("ingest/fewshot.txt")
 JUDGE_MODEL = "claude-opus-5"
 
 VARIANTS = {
@@ -113,11 +113,8 @@ def frames_for(shortcode, height):
 
 
 def system_for(v):
-    if not v["fewshot"]:
-        return extract.SYSTEM
-    if not FEWSHOT.exists():
-        sys.exit(f"{FEWSHOT} missing -- v2 needs the reviewed few-shot block")
-    return extract.SYSTEM + "\n\n" + FEWSHOT.read_text()
+    # since 2026-09-12 production SYSTEM *is* the few-shot prompt; baseline keeps the pre-v2 one
+    return extract.SYSTEM if v["fewshot"] else extract.BASE_SYSTEM
 
 
 def done_keys(path):
@@ -334,7 +331,7 @@ def cmd_cost(a):
 
 def cmd_tokens(a):
     load_dotenv(); client = anthropic.Anthropic()
-    for name, sysm in [("baseline system", extract.SYSTEM), ("v2 system (+few-shot)", system_for(VARIANTS["v2"]))]:
+    for name, sysm in [("baseline system", extract.BASE_SYSTEM), ("v2 system (+few-shot)", system_for(VARIANTS["v2"]))]:
         n = client.messages.count_tokens(model="claude-haiku-4-5", system=sysm,
                                          messages=[{"role": "user", "content": "x"}]).input_tokens
         print(f"{name:26} {n:5} tokens  {'>= 4096: will cache on Haiku' if n >= 4096 else '< 4096: cache marker is a no-op on Haiku'}")
@@ -403,7 +400,7 @@ def cmd_state(a):
         "prices": {k: {"in": i, "out": o} for k, (i, o) in PRICES.items()},
         "variants": [{"id": k, "label": v["label"]} for k, v in VARIANTS.items()],
         "harness_paths": ["eval_extract.py", "ingest/extract.py", "ingest/fetch.py",
-                          "eval/cases.proposed.tsv", "eval/gold.tsv", "eval/fewshot.txt"],
+                          "eval/cases.proposed.tsv", "eval/gold.tsv", "ingest/fewshot.txt"],
         "judge_model": JUDGE_MODEL}, indent=1))
     for k, v in VARIANTS.items():
         d = ROOT / k; d.mkdir(exist_ok=True)
