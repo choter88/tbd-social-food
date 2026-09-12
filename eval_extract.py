@@ -4,6 +4,7 @@
   python eval_extract.py tokens                    # is v2's system prompt over Haiku's 4096 cache floor? (free)
   python eval_extract.py run --variant baseline --reps 2 [--limit 3] [--only 1,2,3]
   python eval_extract.py judge --variant v1        # pairwise vs baseline, Opus 5 judge
+  python eval_extract.py regrade                   # re-score saved outputs after correcting gold (no API)
   python eval_extract.py cost                      # $ per case from measured usage, per variant
   python eval_extract.py state                     # write _state.json for the report
   node eval/report/build-report-lite.mjs .claude/hillclimb/extract/
@@ -33,8 +34,13 @@ JUDGE_MODEL = "claude-opus-5"
 VARIANTS = {
     "baseline": dict(model="claude-haiku-4-5", height=800, fewshot=False, cache=False,
                      label="Haiku, as-is, 800px"),
+    # effort=low: Sonnet 5 thinks adaptively when `thinking` is omitted, and
+    # the pilot at default effort produced 4,102 output tokens for ~750 tokens
+    # of JSON on an 8-second reel and hit max_tokens on a round-up -- thinking
+    # counts toward the cap. Extraction is constrained structured output;
+    # low effort is the fair production configuration to compare against.
     "v1": dict(model="claude-sonnet-5", height=800, fewshot=False, cache=False,
-               label="Sonnet, as-is, 800px"),
+               effort="low", label="Sonnet, effort low, 800px"),
     "v2": dict(model="claude-haiku-4-5", height=800, fewshot=True, cache=True,
                label="Haiku + few-shot, cached, 800px"),
     "v3": dict(model="claude-haiku-4-5", height=600, fewshot=False, cache=False,
@@ -147,7 +153,8 @@ def cmd_run(a):
                       f"{row['transcript'] or '(no transcript)'}\n\n[{len(frames)} frames at {v['height']}px]")
             try:
                 data, raw, _ = extract.extract(row["caption"], row["transcript"], frames,
-                                               model=v["model"], system=system, cache=v["cache"], meta=meta)
+                                               model=v["model"], system=system, cache=v["cache"],
+                                               effort=v.get("effort"), meta=meta)
                 status = "ok"
             except Exception as e:
                 if meta.get("stop_reason") == "max_tokens":
@@ -360,6 +367,33 @@ def cmd_selfcheck(a):
     print(f"gold verified: {sum(g['verified'] for g in gold.values())} of {len(gold)} rows")
 
 
+def cmd_regrade(a):
+    """Re-score every saved output against the current gold sheet, without a
+    single API call. Gold gets corrected AFTER a run (it is prefilled with the
+    incumbent's answers), so the programmatic grades must be recomputable.
+    Judge fields are preserved -- the judge never saw the gold."""
+    gold = load_gold(); conn = db.connect(); n = 0
+    for vname in VARIANTS:
+        res = ROOT / vname / "results.jsonl"
+        if not res.exists():
+            continue
+        rows = [json.loads(l) for l in res.open() if l.strip()]
+        for r in rows:
+            if r["status"] != "ok":
+                continue
+            pid = int(r["prompt_id"].split("_")[1])
+            outp = ROOT / vname / "outputs" / f"{r['prompt_id']}_rep{r['rep']}.json"
+            post = conn.execute("SELECT caption, transcript FROM posts WHERE id=?", (pid,)).fetchone()
+            g = grade(json.loads(outp.read_text()), gold[pid], post["caption"], post["transcript"])
+            if "judge_win" in r["grade"]:
+                g["judge_win"] = r["grade"]["judge_win"]
+            r["grade"] = g; n += 1
+        tmp = res.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)); tmp.replace(res)
+    print(f"regraded {n} rows against {GOLD} "
+          f"({sum(g['verified'] for g in gold.values())}/{len(gold)} gold rows verified)")
+
+
 def cmd_state(a):
     ROOT.mkdir(parents=True, exist_ok=True)
     (ROOT / "_state.json").write_text(json.dumps({
@@ -387,8 +421,8 @@ if __name__ == "__main__":
     r.add_argument("--allow-unverified", action="store_true")
     j = sub.add_parser("judge"); j.add_argument("--variant", required=True, choices=VARIANTS)
     j.add_argument("--seed", type=int, default=7)
-    for name in ("cost", "tokens", "selfcheck", "state"):
+    for name in ("cost", "tokens", "selfcheck", "state", "regrade"):
         sub.add_parser(name)
     args = ap.parse_args()
     {"run": cmd_run, "judge": cmd_judge, "cost": cmd_cost, "tokens": cmd_tokens,
-     "selfcheck": cmd_selfcheck, "state": cmd_state}[args.cmd](args)
+     "selfcheck": cmd_selfcheck, "state": cmd_state, "regrade": cmd_regrade}[args.cmd](args)

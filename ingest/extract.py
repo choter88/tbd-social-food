@@ -250,7 +250,7 @@ def model_id() -> str:
 def extract(caption: str | None, transcript: str | None,
             frames: list[bytes] = (), *, model: str | None = None,
             system: str | None = None, cache: bool = False,
-            meta: dict | None = None) -> tuple[dict, str, str]:
+            effort: str | None = None, meta: dict | None = None) -> tuple[dict, str, str]:
     """Returns (parsed fields, raw model response text, model id).
 
     frames are JPEG bytes from fetch.sample_frames(); an empty list is fine
@@ -259,7 +259,11 @@ def extract(caption: str | None, transcript: str | None,
     The keyword arguments exist for the eval harness, so it can exercise
     THIS function rather than a copy of the call that drifts from it:
     `model`/`system` override the defaults for one call, `cache` marks the
-    system block for prompt caching, and `meta`, if a dict is passed, is
+    system block for prompt caching, `effort` sets output_config.effort on
+    models that take it (Sonnet 5 thinks adaptively by default and bills
+    that as output -- the pilot saw 4,102 output tokens for ~750 tokens of
+    JSON; Haiku 4.5 rejects the field, so leave it None there), and
+    `meta`, if a dict is passed, is
     filled with the served model, usage, stop_reason and latency -- the
     numbers a cost comparison has to be derived from, never estimated.
     Production passes none of them and behaves exactly as before.
@@ -282,6 +286,9 @@ def extract(caption: str | None, transcript: str | None,
     # meta["usage"]["cache_read_input_tokens"] rather than trusting it.
     sys_param = ([{"type": "text", "text": sys_text,
                    "cache_control": {"type": "ephemeral"}}] if cache else sys_text)
+    out_cfg = {"format": {"type": "json_schema", "schema": SCHEMA}}
+    if effort:
+        out_cfg["effort"] = effort
     t0 = time.monotonic()
     resp = client.messages.create(
         model=mid,
@@ -290,7 +297,7 @@ def extract(caption: str | None, transcript: str | None,
         max_tokens=8000,
         system=sys_param,
         messages=[{"role": "user", "content": content}],
-        output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
+        output_config=out_cfg,
     )
     if meta is not None:
         u = resp.usage
@@ -330,6 +337,12 @@ def normalize(data: dict, caption: str | None = None,
         c = m.get("confidence")
         if isinstance(c, (int, float)):
             m["confidence"] = min(1.0, max(0.0, float(c)))
+        # Same rule as item quotes. This was the one quote field the rule
+        # skipped, and the eval's fidelity check caught a paraphrase in it on
+        # its first run ("I adore this place. It is a true hidden gem." --
+        # in neither source). Drop the quote, keep the mention.
+        if m.get("notable_quote") is not None and not verbatim(m["notable_quote"]):
+            m["notable_quote"] = None
         kept = []
         for it in m.get("items") or []:
             q = it.get("verbatim_quote")
