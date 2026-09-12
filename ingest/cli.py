@@ -1478,6 +1478,17 @@ def cmd_status(conn) -> None:
     covered = conn.execute("SELECT COUNT(DISTINCT post_id) FROM extractions").fetchone()[0]
     ok = conn.execute("SELECT COUNT(*) FROM posts WHERE status = 'ok'").fetchone()[0]
     print(f"extraction coverage: {covered} of {ok} ok posts have at least one extraction")
+    # ponytail: ETA from the last 6h of fetched_at; bouts and breaks make any
+    # shorter window lie, and any longer one lags a restart. Good to +-30%.
+    pending = len(pending_urls(conn, "urls.txt"))
+    recent = conn.execute("SELECT COUNT(*) FROM posts WHERE fetched_at >= "
+                          "strftime('%Y-%m-%dT%H:%M:%S', 'now', '-6 hours')").fetchone()[0]
+    if pending and recent:
+        hrs = pending / (recent / 6)
+        print(f"pending: {pending} urls, {recent} fetched in the last 6h "
+              f"-> about {hrs / 24:.1f} days ({hrs:.0f}h) at this pace")
+    elif pending:
+        print(f"pending: {pending} urls, nothing fetched in the last 6h -- no pace to estimate from")
 
     # Geocoding and contacts are pipeline stages now, so status should say
     # how far along they are -- "what is ready to publish" is mostly this.
