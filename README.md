@@ -478,6 +478,44 @@ Watching it from here:
 If `mini.local` hangs, use the IPv4 address: mDNS resolving to a link-local
 IPv6 address has stalled every transfer this project has tried.
 
+## Extraction eval
+
+`eval_extract.py` decides model, prompt and frame-resolution questions with
+measurements rather than estimates. It calls `ingest.extract.extract()` --
+the production function, via its keyword hooks -- on 41 stratified local
+reels (`eval/cases.proposed.tsv`), across variants defined at the top of the
+file (Haiku as-is; Sonnet at effort low; Haiku with a cached few-shot block;
+Haiku at 600px). Output follows the hillclimb v2 layout under
+`.claude/hillclimb/extract/`, so the report builder and a later
+`/claude-api hillclimb` read it unchanged.
+
+    python eval_extract.py selfcheck                 # oracle 100% / null ~0% through the grader, no API
+    python eval_extract.py tokens                    # count_tokens: is a prompt over the cache floor?
+    python eval_extract.py run --variant baseline --reps 2 --allow-unverified
+    python eval_extract.py judge --variant v1        # pairwise vs baseline, Opus 5, A/B randomised
+    python eval_extract.py regrade                   # re-score saved outputs after correcting gold, no API
+    python eval_extract.py cost                      # $/case from measured usage, never guessed
+    node eval/report/build-report-lite.mjs .claude/hillclimb/extract/   # -> report.html
+
+Grading: restaurant names, content type and mention count against
+`eval/gold.tsv`; quote fidelity against the sources (an oracle -- it should
+sit at 1.0, and its first run caught a paraphrased `notable_quote` reaching
+production); dishes, stances, verdict and honesty by a blind pairwise judge
+that never sees the model under test grade itself.
+
+**Gold is not gold until corrected.** `eval/gold.tsv` is prefilled with the
+incumbent model's answers so there is something to edit rather than type;
+until `verified` is set per row, `names_ok` measures agreement with today's
+model, not correctness. Correct it whenever -- `regrade` re-scores every
+saved output without another API call.
+
+Two things the pilot established that are easy to get wrong again: Sonnet 5
+thinks adaptively when `thinking` is omitted and bills it as output (4,102
+output tokens for ~750 of JSON, and `max_tokens` hit on a round-up), so
+compare it at `effort: low`; and Haiku 4.5 will not cache a prefix under
+4096 tokens, so a `cache_control` marker on the 2.2k-token production prompt
+is a silent no-op -- verify caching from `usage`, never from the code.
+
 ## Where the compute goes
 
 Per reel, in rough order of cost: whisper (large-v3-turbo, the heaviest
