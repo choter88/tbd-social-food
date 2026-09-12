@@ -1,0 +1,85 @@
+{
+ "flow": "extract",
+ "metrics": [
+  {
+   "id": "names_ok",
+   "kind": "binary",
+   "label": "Names"
+  },
+  {
+   "id": "type_ok",
+   "kind": "binary",
+   "label": "Type"
+  },
+  {
+   "id": "count_ok",
+   "kind": "binary",
+   "label": "Count"
+  },
+  {
+   "id": "quote_ok",
+   "kind": "float",
+   "label": "Quote fidel.",
+   "scale": 1
+  },
+  {
+   "id": "judge_win",
+   "kind": "float",
+   "label": "Judge vs base",
+   "scale": 1
+  }
+ ],
+ "perf_fields": [
+  {
+   "id": "cost_usd",
+   "label": "Cost",
+   "unit": "$"
+  },
+  {
+   "id": "latency_s",
+   "label": "Latency",
+   "unit": "s"
+  }
+ ],
+ "prices": {
+  "claude-haiku-4-5": {
+   "in": 1.0,
+   "out": 5.0
+  },
+  "claude-sonnet-5": {
+   "in": 2.0,
+   "out": 10.0
+  },
+  "claude-opus-5": {
+   "in": 5.0,
+   "out": 25.0
+  }
+ },
+ "variants": [
+  {
+   "id": "baseline",
+   "label": "Haiku, as-is, 800px"
+  },
+  {
+   "id": "v1",
+   "label": "Sonnet, as-is, 800px"
+  },
+  {
+   "id": "v2",
+   "label": "Haiku + few-shot, cached, 800px"
+  },
+  {
+   "id": "v3",
+   "label": "Haiku, as-is, 600px"
+  }
+ ],
+ "harness_paths": [
+  "eval_extract.py",
+  "ingest/extract.py",
+  "ingest/fetch.py",
+  "eval/cases.proposed.tsv",
+  "eval/gold.tsv",
+  "eval/fewshot.txt"
+ ],
+ "judge_model": "claude-opus-5"
+}

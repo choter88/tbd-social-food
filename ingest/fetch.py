@@ -222,15 +222,17 @@ def frame_times(duration: float) -> list[float]:
     return sorted(times)
 
 
-def sample_frames(video: Path, duration: float) -> list[bytes]:
-    """JPEG bytes for each sampled timestamp, downscaled to 800px tall —
-    plenty for reading overlay text at a fraction of the vision-token cost
-    of full-resolution frames. Unreadable frames are skipped, not fatal."""
+def sample_frames(video: Path, duration: float, height: int = 800) -> list[bytes]:
+    """JPEG bytes for each sampled timestamp, downscaled to `height` px tall
+    (800 by default — plenty for reading overlay text at a fraction of the
+    vision-token cost of full-resolution frames; the eval harness passes
+    other heights to measure that tradeoff). Unreadable frames are skipped,
+    not fatal."""
     frames = []
     for t in frame_times(duration):
         proc = subprocess.run(
             ["ffmpeg", "-ss", f"{t:.1f}", "-i", str(video), "-frames:v", "1",
-             "-vf", "scale=-2:800", "-q:v", "5",
+             "-vf", f"scale=-2:{height}", "-q:v", "5",
              "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"],
             capture_output=True, timeout=60,
         )

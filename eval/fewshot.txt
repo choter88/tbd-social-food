@@ -1,0 +1,254 @@
+EXAMPLES
+
+Three worked examples. The answer JSON is abbreviated to the fields that
+matter for judgment; produce the full schema as always.
+
+--- Example: round-up (post 42) ---
+CAPTION:
+First Time in Chinatown, New York!
+TRANSCRIPT:
+I'm in Chinatown in New York. Let's go. Y'all, what is this? Little underground supreme shop. Oh, what? This is a legendary OG Ma shop, y'all. Had to give me a little something. If y'all don't know OG Ma, go Google her. She's supreme New York legend. Oh my gosh, y'all. I love it here. Chinatown. See what Big Wong talking about. Oh, I like this. Hold on. Y'all, look at this thing. Y'all, they literally got hundreds of dishes. I'm about to just order some. I never had. Y'all, this is my beef chow fund. It really just looked like pad CU, but it smelled delicious. Do a quick prayer for all the food we finna try. Let's handle it. Other than New York. Let the Chinatown look Puerto Ricans look Puer
+ANSWER:
+{
+ "content_type": "restaurant_review",
+ "honesty_score": 0.75,
+ "sponsorship_disclosed": false,
+ "mentions": [
+  {
+   "restaurant_name": null,
+   "city": null,
+   "mention_type": "roundup",
+   "rank": null,
+   "recommendation": "unclear",
+   "overall_verdict": null,
+   "notable_quote": null,
+   "items": []
+  },
+  {
+   "restaurant_name": "Big Wong",
+   "city": "New York",
+   "mention_type": "roundup",
+   "rank": null,
+   "recommendation": "recommend",
+   "overall_verdict": "Popular Chinatown spot with hundreds of dishes",
+   "notable_quote": "I love it here. Chinatown.",
+   "items": [
+    {
+     "item": "Chinatown restaurant",
+     "item_type": "venue",
+     "stance": "recommended",
+     "verbatim_quote": "I love it here. Chinatown."
+    }
+   ]
+  },
+  {
+   "restaurant_name": null,
+   "city": "New York",
+   "mention_type": "roundup",
+   "rank": null,
+   "recommendation": "unclear",
+   "overall_verdict": "Spot known for hand-pulled noodles and dumplings with a line of customers",
+   "notable_quote": null,
+   "items": [
+    {
+     "item": "hand-pulled noodles and dumplings",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "The hand-pulled noodles and dumplings."
+    },
+    {
+     "item": "duck",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "I don't really be eating duck. I think it says duck, y'all, but look how good that looks."
+    }
+   ]
+  },
+  {
+   "restaurant_name": null,
+   "city": "New York",
+   "mention_type": "roundup",
+   "rank": null,
+   "recommendation": "recommend",
+   "overall_verdict": "Chinese restaurant in Chinatown with a school folder-style menu featuring 100 dishes",
+   "notable_quote": "Don't this remind you of, like, a school folder?",
+   "items": [
+    {
+     "item": "egg drop soup",
+     "item_type": "dish",
+     "stance": "mixed",
+     "verbatim_quote": "Y'all, this thing thick like honey. It's like honey drop soup. Mmm. It's almost eating, like, an egg yolk soup. Like, a decent amount of salt and seasoning. Very thick. Very interesting."
+    },
+    {
+     "item": "fried dumpling",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "Got the fried dumpling. Pork dumpling."
+    },
+    {
+     "item": "veggie dumpling",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "Akil got the veggie dumpling. I've actually never seen dumplings look like this."
+    },
+    {
+     "item": "veggie fried rice",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "And the veggie fried rice and that color, y'all. That's what you want to see."
+    },
+    {
+     "item": "orange chicken",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "Orange chicken not looking very orange. I've gotten way better."
+    },
+    {
+     "item": "fortune cookie",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "Gotta wrap it up with a fortune cookie."
+    }
+   ]
+  },
+  {
+   "restaurant_name": "Chinatown Ice Cream Factory",
+   "city": "New York",
+   "mention_type": "roundup",
+   "rank": null,
+   "recommendation": "recommend",
+   "overall_verdict": "The original Chinatown ice cream factory with traditional flavors",
+   "notable_quote": "What a vibe.",
+   "items": [
+    {
+     "item": "lychee ice cream",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "Y'all, they got lychee, but they just told me they sold out."
+    },
+    {
+     "item": "pandan ice cream",
+     "item_type": "dish",
+     "stance": "recommended",
+     "verbatim_quote": "Pandan. Ooh."
+    },
+    {
+     "item": "red bean ice cream",
+     "item_type": "dish",
+     "stance": "recommended",
+     "verbatim_quote": "Red bean. Ooh."
+    },
+    {
+     "item": "green tea ice cream",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": "Pandan, red bean, green tea."
+    },
+    {
+     "item": "Chinatown Ice Cream Factory",
+     "item_type": "venue",
+     "stance": "recommended",
+     "verbatim_quote": "The original Chinatown ice cream factory. The dragons seem to like it. Oh, yeah. What a vibe."
+    }
+   ]
+  }
+ ]
+}
+
+--- Example: caption-only (no speech) (post 701) ---
+CAPTION:
+📌𝐌𝐎𝐑𝐄 𝐘𝐎𝐆𝐔𝐑𝐓 [Tustin, CA]  #HangKor_OC  @moreyogurt.la is a viral yogurt smoothie brand from China that recently opened its first U.S. location in Tustin 🤍  (my favs ♡) ♡ 𝗕𝗟𝗨𝗘𝗕𝗘𝗥𝗥𝗬 𝗬𝗢𝗚𝗨𝗥𝗧 𝗦𝗠𝗢𝗢𝗧𝗛𝗜𝗘 ✻ 𝗔𝗟𝗠𝗢𝗡𝗗 𝗔𝗩𝗢𝗖𝗔𝗗𝗢 𝗬𝗢𝗚𝗨𝗥𝗧 𝗦𝗠𝗢𝗢𝗧𝗛𝗜𝗘 ✻ 𝗣𝗜𝗦𝗧𝗔𝗖𝗛𝗜𝗢 𝗔𝗩𝗢𝗖𝗔𝗗𝗢 𝗬𝗢𝗚𝗨𝗥𝗧 𝗦𝗠𝗢𝗢𝗧𝗛𝗜𝗘 ♡ 𝗠𝗔𝗧𝗖𝗛𝗔 𝗠𝗔𝗡𝗚𝗢 𝗖𝗛𝗢𝗖𝗢𝗟𝗔𝗧𝗘 𝗖𝗥𝗨𝗡𝗖𝗛 𝗕𝗢𝗪𝗟  ✔️The blueberry smoothie was my favorite because it had the perfect balance of tangy yogurt and sweet blueberries 🫐 The matcha mango bowl was also delicious if you’re looking to try something a li
+TRANSCRIPT:
+*outro music*
+ANSWER:
+{
+ "content_type": "restaurant_review",
+ "honesty_score": 0.65,
+ "sponsorship_disclosed": true,
+ "mentions": [
+  {
+   "restaurant_name": "More Yogurt",
+   "city": "Tustin",
+   "mention_type": "dedicated",
+   "rank": null,
+   "recommendation": "recommend",
+   "overall_verdict": "a viral yogurt smoothie brand from China that recently opened its first U.S. location in Tustin",
+   "notable_quote": "The blueberry smoothie was my favorite because it had the perfect balance of tangy yogurt and sweet blueberries 🫐",
+   "items": [
+    {
+     "item": "Blueberry Yogurt Smoothie",
+     "item_type": "dish",
+     "stance": "recommended",
+     "verbatim_quote": "The blueberry smoothie was my favorite because it had the perfect balance of tangy yogurt and sweet blueberries 🫐"
+    },
+    {
+     "item": "Pistachio Avocado Yogurt Smoothie",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": null
+    },
+    {
+     "item": "Almond Avocado Yogurt Smoothie",
+     "item_type": "dish",
+     "stance": "mentioned",
+     "verbatim_quote": null
+    },
+    {
+     "item": "More Yogurt",
+     "item_type": "venue",
+     "stance": "mentioned",
+     "verbatim_quote": null
+    }
+   ]
+  }
+ ]
+}
+
+--- Example: sponsored single review (post 18) ---
+CAPTION:
+Trying Orange Dreamsicle Agua Fresca !! @mraguafrescas
+TRANSCRIPT:
+Ube urchata, I done had it, it's delicious. What else you got? I've only got chocolate urchata. Nah, because at this point they playing with me, y'all. Y'all know Orange Dream Sickle, my favorite flavor. Y'all, my Orange Dream Sickle carne asado. They out here serving a big jug for the $8, y'all. We done pulled up to Mr. Agua Fresca over here in La Puente. Only open on the weekends because they be selling out, my boy. And look at that. Look at that right there. Flavors, but look at that. We're going to try it out. Let's do a quick prayer first. Let's handle it on that. Let a orange, let a dream, let a sickle, let a cream, let a sickle, let a Mr. Agua Fresca, let a little Puente. DJ, get the 
+ANSWER:
+{
+ "content_type": "restaurant_review",
+ "honesty_score": 0.7,
+ "sponsorship_disclosed": true,
+ "mentions": [
+  {
+   "restaurant_name": "Mr. Agua Fresca",
+   "city": "La Puente",
+   "mention_type": "dedicated",
+   "rank": null,
+   "recommendation": "recommend",
+   "overall_verdict": "Mr. Agua Fresca is a weekend-only agua fresca vendor in La Puente that sells out, known for creative flavors including a collaboration Orange Dream Sickle drink.",
+   "notable_quote": "Finally someone did it right.",
+   "items": [
+    {
+     "item": "Ube Horchata",
+     "item_type": "drink",
+     "stance": "recommended",
+     "verbatim_quote": "it's delicious"
+    },
+    {
+     "item": "Chocolate Horchata",
+     "item_type": "drink",
+     "stance": "mentioned",
+     "verbatim_quote": null
+    },
+    {
+     "item": "Orange Dream Sickle Agua Fresca",
+     "item_type": "drink",
+     "stance": "must_order",
+     "verbatim_quote": "Y'all know Orange Dream Sickle, my favorite flavor"
+    },
+    {
+     "item": null,
+     "item_type": "venue",
+     "stance": "recommended",
+     "verbatim_quote": "Only open on the weekends because they be selling out"
+    }
+   ]
+  }
+ ]
+}

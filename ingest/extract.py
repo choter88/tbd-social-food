@@ -14,6 +14,7 @@ model returns a list of mentions rather than a single restaurant.
 
 import base64
 import json
+import time
 import os
 
 import anthropic
@@ -247,11 +248,21 @@ def model_id() -> str:
 
 
 def extract(caption: str | None, transcript: str | None,
-            frames: list[bytes] = ()) -> tuple[dict, str, str]:
+            frames: list[bytes] = (), *, model: str | None = None,
+            system: str | None = None, cache: bool = False,
+            meta: dict | None = None) -> tuple[dict, str, str]:
     """Returns (parsed fields, raw model response text, model id).
 
     frames are JPEG bytes from fetch.sample_frames(); an empty list is fine
     (extraction then works from caption + transcript alone).
+
+    The keyword arguments exist for the eval harness, so it can exercise
+    THIS function rather than a copy of the call that drifts from it:
+    `model`/`system` override the defaults for one call, `cache` marks the
+    system block for prompt caching, and `meta`, if a dict is passed, is
+    filled with the served model, usage, stop_reason and latency -- the
+    numbers a cost comparison has to be derived from, never estimated.
+    Production passes none of them and behaves exactly as before.
     """
     client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
     content = [
@@ -264,19 +275,36 @@ def extract(caption: str | None, transcript: str | None,
         f"CAPTION:\n{caption or '(no caption)'}\n\n"
         f"TRANSCRIPT:\n{transcript or '(no transcript)'}"
     )})
+    mid = model or model_id()
+    sys_text = system if system is not None else SYSTEM
+    # A cache marker below the model's minimum prefix is a silent no-op
+    # (Haiku 4.5: 4096 tokens), so it is opt-in and the caller verifies via
+    # meta["usage"]["cache_read_input_tokens"] rather than trusting it.
+    sys_param = ([{"type": "text", "text": sys_text,
+                   "cache_control": {"type": "ephemeral"}}] if cache else sys_text)
+    t0 = time.monotonic()
     resp = client.messages.create(
-        model=model_id(),
+        model=mid,
         # Round-ups can name ~10 restaurants each with their own items and
         # verbatim evidence spans, so this needs generous headroom.
         max_tokens=8000,
-        system=SYSTEM,
+        system=sys_param,
         messages=[{"role": "user", "content": content}],
         output_config={"format": {"type": "json_schema", "schema": SCHEMA}},
     )
+    if meta is not None:
+        u = resp.usage
+        meta.update({
+            "requested_model": mid, "model": resp.model,
+            "stop_reason": resp.stop_reason, "latency_s": round(time.monotonic() - t0, 3),
+            "usage": {"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
+                      "cache_read_input_tokens": getattr(u, "cache_read_input_tokens", 0) or 0,
+                      "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0},
+        })
     if resp.stop_reason == "max_tokens":
         raise RuntimeError("model response truncated at max_tokens")
     raw = next(b.text for b in resp.content if b.type == "text")
-    return normalize(json.loads(raw), caption, transcript), raw, model_id()
+    return normalize(json.loads(raw), caption, transcript), raw, mid
 
 
 def normalize(data: dict, caption: str | None = None,

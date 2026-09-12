@@ -36,3 +36,6 @@ urls.txt
 # but none of it is source.
 test_runs/
 frames-sheet.html
+
+# eval run frame caches (binary, rebuilt from media/)
+.claude/hillclimb/*/frames/
