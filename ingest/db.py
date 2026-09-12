@@ -12,7 +12,7 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 POST_COLUMNS = (
     "url", "shortcode", "reviewer_handle", "upload_date", "duration_seconds",
     "caption", "transcript", "transcript_engine", "low_content", "status",
-    "error", "fetched_at", "raw_metadata",
+    "error", "fetched_at", "raw_metadata", "segments",
 )
 
 

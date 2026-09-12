@@ -478,6 +478,27 @@ Watching it from here:
 If `mini.local` hangs, use the IPv4 address: mDNS resolving to a link-local
 IPv6 address has stalled every transfer this project has tried.
 
+## Where the compute goes
+
+Per reel, in rough order of cost: whisper (large-v3-turbo, the heaviest
+local step), the download, the frame seeks, then one Haiku call. Two things
+this pipeline no longer does:
+
+- **Transcribe twice.** Ingest asks whisper for JSON once and stores both the
+  plain transcript and the timestamped `segments`. The frames pass reads them
+  instead of extracting the wav and running whisper again. Reels ingested
+  before this have `segments` NULL and get transcribed once more, the first
+  time `frames` reaches them -- that is the last time.
+- **Probe every video nightly.** `ingest shrink` used to ffprobe all ~11k
+  files to find a handful above 800px. It now probes only files newer than
+  `media/.shrink-swept` (touched after each full sweep); `--all` is the old
+  behaviour.
+
+Not done on purpose: prompt caching. Haiku 4.5 will not cache a prefix under
+4096 tokens and Sonnet 5 under 1024; the extraction prompt is ~2.1k and the
+frames prompt ~950, so a `cache_control` marker would be a silent no-op
+(`cache_creation_input_tokens: 0`, no error). Revisit if either prompt grows.
+
 ## Publishing to the site repo
 
 If the site repo is checked out beside this one (`../nomnom`, or wherever

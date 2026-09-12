@@ -26,22 +26,24 @@ def is_low_content(transcript: str) -> bool:
     return len(transcript.strip()) < LOW_CONTENT_CHARS
 
 
-def transcribe(wav: Path) -> tuple[str, str]:
-    """Returns (transcript, engine). Raises with a fix-it message on failure;
-    the caller records that message in the post's error column."""
-    if not shutil.which("whisper-cli"):
-        raise RuntimeError("whisper-cli not found — run: brew install whisper-cpp")
-    if not model_path().exists():
-        raise RuntimeError(
-            f"whisper model missing at {model_path()} — see README for the download step")
-    # -np: print nothing except the transcription; -nt: no timestamps
-    proc = subprocess.run(
-        ["whisper-cli", "-m", str(model_path()), "-f", str(wav), "-np", "-nt"],
-        capture_output=True, text=True, timeout=600,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(proc.stderr[-500:])
-    return proc.stdout.strip(), "whisper_local"
+def transcribe(wav: Path) -> tuple[str, str, list[list]]:
+    """Returns (transcript, engine, segments). Raises with a fix-it message on
+    failure; the caller records that message in the post's error column.
+
+    One whisper run, not two. This used to ask for plain text (-nt) and the
+    frames pass later re-extracted the wav and ran whisper AGAIN for the
+    timestamps -- same binary, same model, same audio, twice per reel, on the
+    heaviest local step in the pipeline. Ask for JSON once and derive the
+    plain text from it; the segments are stored at ingest and the frames
+    pass finds them already there.
+    """
+    segs = segments(wav)
+    return text_of(segs), "whisper_local", segs
+
+
+def text_of(segs: list[list]) -> str:
+    """Plain transcript from timestamped segments -- what -nt used to print."""
+    return " ".join(t for _, _, t in segs).strip()
 
 
 def to_wav(video: Path, dest: Path) -> Path | None:

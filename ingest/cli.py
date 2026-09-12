@@ -59,11 +59,14 @@ def process_url(conn, url: str, browser: str) -> None:
         # Silent video (Instagram strips audio from copyright-claimed reels).
         # Not a failure -- extraction still reads the caption and the frames,
         # which is where the restaurant name usually is anyway.
-        transcript, engine = "", None
+        # segments "[]" rather than NULL: NULL means "never transcribed" to the
+        # frames pass, which would extract a wav from a video that has no audio
+        # and try again. An empty list means decided.
+        transcript, engine, segs = "", None, []
         print("   no audio track — extracting from caption + frames only")
     else:
         try:
-            transcript, engine = transcribe.transcribe(wav)
+            transcript, engine, segs = transcribe.transcribe(wav)
         except Exception as e:
             db.upsert_post(conn, **common, status="transcribe_failed",
                            error=str(e)[:1000])
@@ -72,7 +75,8 @@ def process_url(conn, url: str, browser: str) -> None:
 
     low = transcribe.is_low_content(transcript)
     post_id = db.upsert_post(conn, **common, transcript=transcript,
-                             transcript_engine=engine, low_content=low, status="ok")
+                             transcript_engine=engine, low_content=low, status="ok",
+                             segments=json.dumps(segs, ensure_ascii=False))
     # The WAV was only ever whisper's input. Now that the transcript is
     # committed nothing reads it again (reextract re-samples frames from the
     # .mp4 and reads the transcript from SQLite), and ffmpeg can rebuild it
@@ -942,7 +946,7 @@ def cmd_contacts(conn, limit: int | None, sleep: float) -> None:
     print(f"\n{found} of {len(todo)} matched (sparse is the guards working)")
 
 
-def cmd_shrink(conn, limit: int | None, dry_run: bool) -> None:
+def cmd_shrink(conn, limit: int | None, dry_run: bool, everything: bool = False) -> None:
     """Re-encode already-downloaded videos down to the stored height.
 
     New downloads are shrunk during fetch; this is the one-time catch-up for
@@ -951,12 +955,21 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool) -> None:
     the target height is skipped, so a rerun resumes rather than redoes.
     """
     videos = sorted(fetch.MEDIA_DIR.glob("*.mp4"))
-    todo = [v for v in videos if fetch.height_of(v) > fetch.STORE_HEIGHT]
+    # height_of() is an ffprobe process per file, and this ran it over every
+    # video every night to find a handful ("6 of 6043"). New downloads are
+    # shrunk at fetch time, so only files that appeared since the last full
+    # sweep can need it. The marker's mtime is that sweep; --all ignores it.
+    marker = fetch.MEDIA_DIR / ".shrink-swept"
+    since = 0.0 if (everything or not marker.exists()) else marker.stat().st_mtime
+    fresh = [v for v in videos if v.stat().st_mtime > since]
+    todo = [v for v in fresh if fetch.height_of(v) > fetch.STORE_HEIGHT]
     if limit:
         todo = todo[:limit]
     if not todo:
-        print(f"nothing to shrink — all {len(videos)} videos are already "
-              f"{fetch.STORE_HEIGHT}px or smaller")
+        print(f"nothing to shrink — {len(fresh)} of {len(videos)} videos probed, "
+              f"all {fetch.STORE_HEIGHT}px or smaller")
+        if not dry_run and not limit:
+            marker.touch()
         return
     before_all = sum(v.stat().st_size for v in todo)
     print(f"{len(todo)} of {len(videos)} videos above {fetch.STORE_HEIGHT}px "
@@ -973,6 +986,8 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool) -> None:
         if i % 25 == 0 or i == len(todo):
             print(f"  [{i}/{len(todo)}] {freed / 1e9:.2f} GB freed so far", flush=True)
     print(f"\nfreed {freed / 1e9:.2f} GB of {before_all / 1e9:.1f} GB")
+    if not limit:
+        marker.touch()   # a complete sweep; a --limit run is not one
 
 
 def cmd_export_places(conn) -> None:
@@ -1559,6 +1574,8 @@ def main() -> None:
     p.add_argument("--limit", type=int, help="only do the first N")
     p.add_argument("--dry-run", action="store_true",
                    help="report how much is oversized without re-encoding")
+    p.add_argument("--all", action="store_true",
+                   help="probe every video, not just ones newer than the last sweep")
 
     p = sub.add_parser("frames",
                        help="strip, transcribe with timestamps, and pick a "
@@ -1698,7 +1715,7 @@ def main() -> None:
         elif args.cmd == "contacts":
             cmd_contacts(conn, args.limit, args.sleep)
         elif args.cmd == "shrink":
-            cmd_shrink(conn, args.limit, args.dry_run)
+            cmd_shrink(conn, args.limit, args.dry_run, args.all)
         elif args.cmd == "frames":
             cmd_frames(conn, args.limit, args.post_id, args.force, args.model,
                        args.all, args.published)
