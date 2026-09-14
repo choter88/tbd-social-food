@@ -73,8 +73,15 @@ source .venv/bin/activate || { echo "no .venv — see README setup"; exit 1; }
 # two long phases -- see cmd_run. Depth is still decided per creator: newest
 # FIRST_RUN_LIMIT for one never harvested, otherwise only until the scroll
 # reaches reels already ingested.
-echo "--- collecting and fetching ---"
-ingest run --from creators.txt --urls urls.txt
+# NO_INSTAGRAM=1 skips this one step -- the only one that talks to Instagram.
+# Everything after it (geocode, contacts, publish) is local or third-party,
+# so a paused account can still ship what is already processed.
+if [ "${NO_INSTAGRAM:-0}" = "1" ]; then
+  echo "--- collecting and fetching: SKIPPED (NO_INSTAGRAM=1) ---"
+else
+  echo "--- collecting and fetching ---"
+  ingest run --from creators.txt --urls urls.txt
+fi
 
 # New downloads are re-encoded during fetch, so this is only a safety net:
 # it catches anything downloaded before that existed, plus the occasional
