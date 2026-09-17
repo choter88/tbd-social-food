@@ -806,8 +806,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     # couple of hours, stop for about one -- overridable because how hard to
     # pace this is a judgement call that changes with how the account is
     # faring, not a constant.
-    SESSION = (float(os.environ.get("SESSION_HOURS_MIN", "2.0")),
-               float(os.environ.get("SESSION_HOURS_MAX", "3.5")))
+    SESSION = (float(os.environ.get("SESSION_HOURS_MIN", "3.5")),
+               float(os.environ.get("SESSION_HOURS_MAX", "5.0")))
     BREAK = (float(os.environ.get("BREAK_MIN_MINUTES", "45")),
              float(os.environ.get("BREAK_MAX_MINUTES", "75")))
 
@@ -832,9 +832,22 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     def new_session() -> float:
         return random.uniform(*SESSION) * 3600
 
+    # Sittings and breaks alone still run all night, which nobody does.
+    # Outside the working day (pace.WAKE_RANGE..BED_RANGE) the loop sleeps
+    # until morning, checked per bout so bedtime lands within one bout of
+    # the drawn hour rather than up to a sitting past it.
+    wake, bed = random.uniform(*pace.WAKE_RANGE), random.uniform(*pace.BED_RANGE)
     session_start, session_len = time.monotonic(), new_session()
     print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
     while plan or pool:
+        if pace.night_length(datetime.now(), wake, bed):
+            wake = random.uniform(*pace.WAKE_RANGE)  # tomorrow's alarm
+            night = pace.night_length(datetime.now(), wake, bed)
+            print(f"--- bed at {datetime.now():%H:%M}, up around "
+                  f"{int(wake):02d}:{int(wake % 1 * 60):02d} ---", file=sys.stderr)
+            time.sleep(night)
+            bed = random.uniform(*pace.BED_RANGE)  # tonight's bedtime
+            session_start, session_len = time.monotonic(), new_session()
         bout += 1
         just_found: list[str] = []
         group: list[tuple] = []

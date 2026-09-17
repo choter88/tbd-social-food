@@ -5,6 +5,7 @@ browser-driving code can use it without dragging yt-dlp in at load time.
 """
 
 import random
+from datetime import datetime, timedelta
 
 # A uniform delay in a tight band is the wrong shape: repeated a few
 # thousand times it is a metronome, and what gives it away is the missing
@@ -30,3 +31,22 @@ def jitter(lo: float, hi: float) -> float:
     if random.random() < LONG_BREAK_ODDS:
         delay *= random.uniform(*LONG_BREAK_RANGE)
     return delay
+
+
+# A working day, local time, as fractional hours: up between 6:45 and 7:30,
+# in bed between 5:45 and 6:30pm. The scheduled run draws fresh from both
+# every night so bedtime is never the same minute twice.
+WAKE_RANGE = (6.75, 7.5)
+BED_RANGE = (17.75, 18.5)
+
+
+def night_length(now: datetime, wake: float, bed: float) -> float:
+    """Seconds to sleep until `wake` o'clock if `now` is outside [wake, bed);
+    0 during the day. Pure so it can be checked without waiting a night."""
+    h = now.hour + now.minute / 60 + now.second / 3600
+    if wake <= h < bed:
+        return 0.0
+    morning = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=wake)
+    if h >= bed:
+        morning += timedelta(days=1)
+    return (morning - now).total_seconds()

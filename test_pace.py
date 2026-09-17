@@ -1,0 +1,24 @@
+"""Smallest check that fails if the working-day clock breaks.
+
+Run with: python test_pace.py
+"""
+
+from datetime import datetime
+
+from ingest.pace import night_length
+
+
+def test_night_length() -> None:
+    wake, bed = 7.0, 18.0
+    day = lambda h, m=0: datetime(2026, 9, 17, h, m)
+    assert night_length(day(12), wake, bed) == 0          # midday: awake
+    assert night_length(day(7), wake, bed) == 0           # exactly wake: awake
+    assert night_length(day(3), wake, bed) == 4 * 3600    # small hours: until 7
+    assert night_length(day(18), wake, bed) == 13 * 3600  # bedtime: until 7 tomorrow
+    assert night_length(day(23, 30), wake, bed) == 7.5 * 3600
+    assert night_length(day(6, 50), 6.75, 18.5) == 0      # fractional hours work
+
+
+if __name__ == "__main__":
+    test_night_length()
+    print("pace checks passed")

@@ -193,9 +193,12 @@ per creator, posts per reel -- so a killed run loses only the bout in
 flight. `collect` and `batch` remain available and unchanged for one-offs.
 
 Bouts on their own still describe someone who never puts the phone down, so
-every 2-3.5h the run stops for 45-75 minutes. Tune in `.env` if the account
-starts getting pushback -- `SESSION_HOURS_MIN`/`MAX` for how long a sitting
-runs, `BREAK_MIN_MINUTES`/`MAX` for how long it rests.
+every 3.5-5h the run stops for 45-75 minutes, and it keeps a person's hours:
+up between 6:45 and 7:30, in bed between 5:45 and 6:30pm, nothing at all in
+between. Both are drawn fresh each night (`WAKE_RANGE`/`BED_RANGE` in
+`pace.py`). Tune in `.env` if the account starts getting pushback --
+`SESSION_HOURS_MIN`/`MAX` for how long a sitting runs,
+`BREAK_MIN_MINUTES`/`MAX` for how long it rests.
 
 The per-creator state lives in the `creators` table (`handle`,
 `latest_shortcode` watermark, run counts). A profile grid is newest-first,
@@ -402,7 +405,7 @@ collect each creator's recent reels, process whatever is new, then geocode
 any new restaurants and look up their contact details. It takes a
 lock so overlapping runs can't happen, and it paces itself far more politely
 than an interactive run (20–45s between fetches, 30–90s between creators) —
-nobody is waiting on a 3am job, so there is no reason to hurry it.
+nobody is waiting on a scheduled job, so there is no reason to hurry it.
 
 `COLLECT_LIMIT` (default 50) is how many recent reels it looks at per creator
 per run. Small is right for a recurring job: new reels appear at the top of a
@@ -439,7 +442,9 @@ cp com.reelingest.daily.plist ~/Library/LaunchAgents/
 launchctl load ~/Library/LaunchAgents/com.reelingest.daily.plist
 ```
 
-Runs daily at 03:00, logging to `scheduled.log`. Edit the plist's
+Fires daily at 06:30, logging to `scheduled.log`; the run then holds until
+its drawn wake-up time (6:45-7:30) and stops for the night at 5:45-6:30pm,
+so a big backlog carries over to the next morning. Edit the plist's
 `StartCalendarInterval` for a different time; the paths in it assume the
 mini's `/Users/choclaw/tbd-social-food`, so adjust if that differs. Trigger a
 run immediately to check it works:
