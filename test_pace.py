@@ -19,6 +19,15 @@ def test_night_length() -> None:
     assert night_length(day(6, 50), 6.75, 18.5) == 0      # fractional hours work
 
 
+def test_until_wake() -> None:
+    from ingest.pace import until_wake
+    day = lambda h, m=0: datetime(2026, 9, 17, h, m)
+    assert until_wake(day(3), 7.0) == 4 * 3600            # before wake: today
+    assert until_wake(day(12), 7.0) == 19 * 3600          # after wake: tomorrow
+    assert until_wake(day(7), 7.0) == 24 * 3600           # exactly wake: tomorrow
+
+
 if __name__ == "__main__":
     test_night_length()
+    test_until_wake()
     print("pace checks passed")
