@@ -22,8 +22,10 @@ import random
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 from . import pace
+from .breaker import Blocked
 
 PROFILE_DIR = Path(".pw-profile")
 
@@ -50,9 +52,11 @@ IDLE_ROUNDS = 8
 KNOWN_RUN_TO_STOP = 8
 
 # How many recent reels to take from a creator we have never harvested.
-# Env-overridable because the right depth changes with intent: a routine
-# nightly pass wants the recent few, a deliberate backfill wants the catalog.
-FIRST_RUN_LIMIT = int(os.environ.get("FIRST_RUN_LIMIT", "300"))
+# The newest 50: at 300 across a 130-creator roster the backlog ran to 14k
+# reels and the fetch rate to 1,900 a day, which is what got the account a
+# checkpoint. A deliberate backfill is `collect --deep` / `--limit`, not
+# the default. Env-overridable for that reason too.
+FIRST_RUN_LIMIT = int(os.environ.get("FIRST_RUN_LIMIT", "50"))
 
 
 def browser_cookies(browser: str) -> list[dict]:
@@ -84,29 +88,36 @@ def browser_cookies(browser: str) -> list[dict]:
     return out
 
 
-def diagnose(page) -> str:
+def diagnose(page) -> tuple[str, str]:
     """Why didn't the grid appear? These failures look identical from a
-    selector timeout and need completely different fixes."""
-    if "/challenge" in page.url:
-        return ("Instagram interrupted with a security checkpoint. Open "
-                "instagram.com in your normal browser and clear it there — "
-                "do not retry this until you have.")
-    if "/accounts/login" in page.url or page.locator('input[name="username"]').count():
-        return ("Instagram served its login page — the session didn't carry. "
-                f"(url: {page.url})")
+    selector timeout and need completely different fixes. Returns
+    (outcome, message); challenge and login_wall mean the session, not
+    the profile, and the caller stops the run on them."""
+    path = urlparse(page.url).path
+    if "/challenge" in path:
+        return "challenge", ("Instagram interrupted with a security checkpoint. Open "
+                             "instagram.com in your normal browser and clear it there — "
+                             "do not retry this until you have.")
+    # Logged out, a profile URL redirects to the landing page: /accounts/login
+    # when the browser has no remembered accounts, plain / when it has some
+    # (chips to pick from, no username field). Both are the login wall --
+    # the Sep 17 run read the second as "no post links" ten times over.
+    if (path.startswith("/accounts/login") or path in ("", "/")
+            or page.locator('input[name="username"]').count()):
+        return "login_wall", ("Instagram served its login page — the session didn't carry. "
+                              f"(url: {page.url})")
     if page.locator("text=/Sorry, this page/i").count():
-        return f"Instagram says this page isn't available (url: {page.url})"
+        return "unavailable", f"Instagram says this page isn't available (url: {page.url})"
     # Show real hrefs rather than guessing at the shape they changed to.
     sample = page.eval_on_selector_all(
         'a[href*="reel"], a[href*="/p/"]',
         "els => els.slice(0, 3).map(e => e.getAttribute('href'))")
     if sample:
-        return (f"the page has post-ish links that {POST_LINKS} doesn't match "
-                f"— sample hrefs: {sample}")
-    return (f"the page loaded with no post links at all (url: {page.url}) — "
-            "private account, no reels posted, or Instagram changed its "
-            f"layout again (selector: {POST_LINKS})")
-
+        return "unknown", (f"the page has post-ish links that {POST_LINKS} doesn't match "
+                           f"— sample hrefs: {sample}")
+    return "unknown", (f"the page loaded with no post links at all (url: {page.url}) — "
+                       "private account, no reels posted, or Instagram changed its "
+                       f"layout again (selector: {POST_LINKS})")
 
 def scroll_profile(page, handle: str, limit: int | None, wait: int,
                    known: frozenset = frozenset()) -> tuple[list[str], str | None]:
@@ -128,9 +139,11 @@ def scroll_profile(page, handle: str, limit: int | None, wait: int,
     try:
         page.wait_for_selector(POST_LINKS, timeout=wait * 1000)
     except Exception:
-        why = diagnose(page)
+        outcome, why = diagnose(page)
         shot = Path(f"collect-debug-{handle}.png")
         page.screenshot(path=str(shot))
+        if outcome in ("challenge", "login_wall"):
+            raise Blocked(f"{why}  (screenshot: {shot})", "account") from None
         raise RuntimeError(f"{why}  (screenshot: {shot})") from None
 
     # Put the cursor over the grid before scrolling: mouse.wheel dispatches
@@ -229,7 +242,13 @@ def collect(plan: list[tuple], browser: str | None = None,
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(str(PROFILE_DIR), headless=False)
         borrowed = 0
-        if browser:
+        # Borrow a session only into an empty profile. Re-injecting Safari's
+        # cookies every bout overwrote the device-identity cookies Instagram
+        # had rotated in this profile, so one device id kept changing
+        # fingerprint -- which is what a checkpoint looks for.
+        has_session = any(c["name"] == "sessionid" and c["value"]
+                          for c in ctx.cookies("https://www.instagram.com"))
+        if browser and not has_session:
             try:
                 cookies = browser_cookies(browser)
                 ctx.add_cookies(cookies)
@@ -242,6 +261,8 @@ def collect(plan: list[tuple], browser: str | None = None,
                 print(f"could not read {browser} cookies ({e}); "
                       "falling back to the browser window's own session",
                       file=sys.stderr)
+        elif has_session:
+            borrowed = 1  # the profile's own session: a short page wait is right
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         # A borrowed session only needs the page to load; without one you have
         # to log in by hand in the window, which takes as long as it takes.
@@ -260,6 +281,8 @@ def collect(plan: list[tuple], browser: str | None = None,
                 page.wait_for_timeout(pause * 1000)
             try:
                 urls, watermark = scroll_profile(page, handle, limit, wait, known)
+            except Blocked:
+                raise
             except Exception as e:
                 errors[handle] = str(e)
                 print(f"@{handle}: FAILED — {e}", file=sys.stderr)
