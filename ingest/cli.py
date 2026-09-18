@@ -1044,6 +1044,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
                 nap = pace.jitter(*BOUT_PAUSE)
                 print(f"--- pausing {nap:.0f}s ---", file=sys.stderr)
                 time.sleep(nap)
+    except collect.NotLoggedIn as e:
+        print(f"\nstopping: {e}", file=sys.stderr)
     except breaker.Blocked as e:
         until = breaker.trip(str(e))
         print(f"\nBLOCKED by Instagram ({e}). Stopping now; no run will start "
@@ -1865,6 +1867,10 @@ def main() -> None:
     p.add_argument("--no-push", action="store_true",
                    help="update creators.txt but don't commit or push")
 
+    sub.add_parser("login",
+                   help="sign in to Instagram once in the collect window; the "
+                        "session persists in .pw-profile/ so nothing is borrowed")
+
     p = sub.add_parser("collect",
                        help="scroll creators' reels tabs in a real browser and "
                             "print every reel URL (use: ingest collect handle "
@@ -1932,6 +1938,8 @@ def main() -> None:
             cmd_add(conn, args.handles, not args.no_push)
         elif args.cmd == "run":
             cmd_run(conn, args.from_file, args.urls, args.browser)
+        elif args.cmd == "login":
+            sys.exit(0 if collect.login() else 1)
         elif args.cmd == "collect":
             cmd_collect(conn, args.handles, args.from_file, args.limit,
                         args.browser, args.deep)

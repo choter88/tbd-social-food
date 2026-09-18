@@ -88,6 +88,54 @@ def browser_cookies(browser: str) -> list[dict]:
     return out
 
 
+class NotLoggedIn(RuntimeError):
+    """The logged-in profile has no session and none could be borrowed.
+    Not a block -- nothing to cool off from -- but a run must not scroll
+    logged out: Instagram shows a logged-out visitor 12 tiles and no more,
+    which reads as "caught up" and quietly collects nothing."""
+
+
+def has_session(ctx) -> bool:
+    """A live Instagram login in this profile: the sessionid cookie."""
+    return any(c["name"] == "sessionid" and c["value"]
+               for c in ctx.cookies("https://www.instagram.com"))
+
+
+def login(timeout_s: int = 300) -> bool:
+    """`ingest login`: open the logged-in profile at Instagram's login page
+    and wait for you to sign in there. The session then persists in
+    .pw-profile/ and nothing needs borrowing from Safari again.
+
+    Nothing is typed for you -- 2FA and all, it is your login in your
+    window. Returns True once a sessionid cookie appears.
+    """
+    from playwright.sync_api import sync_playwright  # lazy: heavy import
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(str(PROFILE_DIR), headless=False)
+        try:
+            if has_session(ctx):
+                print("already logged in (.pw-profile/ has a session)", file=sys.stderr)
+                return True
+            page = ctx.pages[0] if ctx.pages else ctx.new_page()
+            page.goto("https://www.instagram.com/accounts/login/")
+            print(f"log in to Instagram in the window that just opened "
+                  f"(waiting up to {timeout_s // 60} min)...", file=sys.stderr)
+            try:
+                for _ in range(timeout_s // 2):
+                    page.wait_for_timeout(2000)
+                    if has_session(ctx):
+                        # let the post-login redirect land before closing
+                        page.wait_for_timeout(4000)
+                        print("logged in -- session saved in .pw-profile/", file=sys.stderr)
+                        return True
+            except Exception:
+                pass  # window closed by hand: same as no login
+            print("no login seen -- nothing saved", file=sys.stderr)
+            return False
+        finally:
+            ctx.close()
+
+
 def diagnose(page) -> tuple[str, str]:
     """Why didn't the grid appear? These failures look identical from a
     selector timeout and need completely different fixes. Returns
@@ -246,9 +294,8 @@ def collect(plan: list[tuple], browser: str | None = None,
         # cookies every bout overwrote the device-identity cookies Instagram
         # had rotated in this profile, so one device id kept changing
         # fingerprint -- which is what a checkpoint looks for.
-        has_session = any(c["name"] == "sessionid" and c["value"]
-                          for c in ctx.cookies("https://www.instagram.com"))
-        if browser and not has_session:
+        session_ok = has_session(ctx)
+        if browser and not session_ok:
             try:
                 cookies = browser_cookies(browser)
                 ctx.add_cookies(cookies)
@@ -261,8 +308,13 @@ def collect(plan: list[tuple], browser: str | None = None,
                 print(f"could not read {browser} cookies ({e}); "
                       "falling back to the browser window's own session",
                       file=sys.stderr)
-        elif has_session:
+        elif session_ok:
             borrowed = 1  # the profile's own session: a short page wait is right
+        if not has_session(ctx):
+            ctx.close()
+            raise NotLoggedIn("the logged-in profile (.pw-profile/) has no Instagram "
+                              "session and none could be borrowed -- run "
+                              "`ingest login` once, then retry")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         # A borrowed session only needs the page to load; without one you have
         # to log in by hand in the window, which takes as long as it takes.
