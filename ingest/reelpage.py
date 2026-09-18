@@ -105,3 +105,92 @@ def to_meta(post: dict, duration: float | None) -> dict:
         "source": "reelpage",
         "ig": post,
     }
+
+
+# Instagram inlines the post as JSON in the HTML, so the object is there at
+# DOMContentLoaded. Any redirect to a login or challenge page happens as
+# navigation, which goto follows before returning.
+_JSON_SCRIPTS = 'script[type="application/json"]'
+
+# Runs inside the page: the browser fetches the CDN URL with its own
+# identity, and the bytes come back to Python as base64. FileReader does
+# the encoding without building a 10 MB string by hand.
+_DOWNLOAD_JS = """async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('cdn ' + r.status);
+  const blob = await r.blob();
+  return await new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result.split(',')[1]);
+    fr.onerror = () => rej(fr.error);
+    fr.readAsDataURL(blob);
+  });
+}"""
+
+
+@contextmanager
+def anon_page():
+    """A page in the never-logged-in profile. Persistent so its device
+    cookies stay put across bouts -- a client that keeps its identity, as
+    opposed to one that changes shape every few minutes."""
+    from playwright.sync_api import sync_playwright  # lazy: heavy import
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(str(ANON_PROFILE_DIR), headless=False)
+        try:
+            yield ctx.pages[0] if ctx.pages else ctx.new_page()
+        finally:
+            ctx.close()
+
+
+def _page_text(page) -> str:
+    try:
+        return page.evaluate("document.body ? document.body.innerText : ''")[:4000]
+    except Exception:
+        return ""
+
+
+def _find_post_in_page(page, shortcode: str) -> dict | None:
+    blobs = page.eval_on_selector_all(_JSON_SCRIPTS, "els => els.map(e => e.textContent)")
+    for blob in blobs:
+        try:
+            post = find_post(json.loads(blob), shortcode)
+        except (ValueError, RecursionError):
+            continue
+        if post:
+            return post
+    return None
+
+
+def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple[dict, bytes]:
+    """Load the reel page, read its post object, download the MP4 in-page.
+
+    Returns (post object, mp4 bytes). Raises Blocked on a login wall or
+    challenge (the session, not the reel), ReelUnavailable otherwise.
+    """
+    try:
+        resp = page.goto(url, wait_until="load")
+    except Exception as e:
+        raise ReelUnavailable("unknown", f"navigation failed: {e}") from None
+    status = resp.status if resp else None
+    page.wait_for_timeout(1500)  # late client-side redirects (login/challenge) land here
+
+    from .fetch import parse_shortcode  # local: fetch imports this module
+    code = parse_shortcode(page.url) or parse_shortcode(url)
+    post = _find_post_in_page(page, code) if code else None
+    outcome = classify(page.url, _page_text(page), post is not None,
+                       page.locator('input[name="username"]').count() > 0, status)
+    if outcome in ("login_wall", "challenge"):
+        raise Blocked(f"{outcome} at {page.url}", "anon")
+    if outcome != "ok":
+        raise ReelUnavailable(outcome, page.url)
+
+    # The logged-out signup modal: a person closes it, then watches a bit.
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(pace.jitter(*dwell) * 1000)
+
+    video = pick_video(post.get("video_versions") or [])
+    try:
+        b64 = page.evaluate(_DOWNLOAD_JS, video["url"])
+    except Exception as e:
+        raise ReelUnavailable("unknown", f"in-page download failed: {e}") from None
+    return post, base64.b64decode(b64)
