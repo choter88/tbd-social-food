@@ -1,62 +1,18 @@
 """Stage 1: download one reel (video + audio) and derive what later stages need.
 
-Uses yt-dlp with cookies read straight from your browser (no cookies file on
-disk). ffmpeg then produces two derived inputs: a 16 kHz mono WAV for
+The download is the browser's, not Python's: reelpage.fetch_reel loads the
+reel page in a never-logged-in Chromium profile and pulls the MP4 from
+inside it. ffmpeg then produces two derived inputs: a 16 kHz mono WAV for
 whisper, and (at extraction time) a handful of downscaled frames so Claude
-can read on-screen text — restaurant names are often shown only as a video
+can read on-screen text -- restaurant names are often shown only as a video
 overlay, never spoken or captioned.
 """
 
-import functools
-import platform
 import re
 import subprocess
 from pathlib import Path
 
-from yt_dlp import YoutubeDL
-
-# TLS impersonation. Without it yt-dlp makes a plainly-Python request: its
-# handshake fingerprint says "not a browser" no matter whose cookies it
-# carries. The backend is curl_cffi, which is optional and version-pinned by
-# yt-dlp (0.10.x-0.15.x), so this stays a soft dependency -- the mini pulls
-# this code before it has the package, and a missing backend must not turn
-# every fetch into an error.
-try:
-    from yt_dlp.networking import _curlcffi as _  # noqa: F401  (raises if unusable)
-    from yt_dlp.networking.impersonate import ImpersonateTarget
-    CAN_IMPERSONATE = True
-except ImportError:
-    CAN_IMPERSONATE = False
-
-# Keyed off the cookie source's name on purpose: handing over Safari's
-# cookies inside Chrome's handshake is itself a mismatch worth avoiding.
-# Anything else (brave, chromium, ...) simply doesn't impersonate.
-IMPERSONATE_BROWSERS = {"safari", "chrome", "firefox", "edge"}
-
-
-@functools.lru_cache(maxsize=4)
-def impersonate_target(browser: str):
-    """Newest build of `browser` that matches this machine, or None.
-
-    Left to itself yt-dlp takes the FIRST target matching a spec, which for
-    "safari" is an iPhone and for "safari on macos" is Safari 15 on macOS 11
-    -- both contradict the cookies and the User-Agent riding along with them,
-    which is the opposite of the point. Narrow to the running macOS and take
-    the highest version, falling back if curl_cffi has nothing that close.
-    """
-    if not CAN_IMPERSONATE or browser not in IMPERSONATE_BROWSERS:
-        return None
-    # Empty on some machines (the mini reports no version at all), so it is
-    # a preference, never a requirement.
-    major = platform.mac_ver()[0].split(".")[0] or None
-    avail = [t for t, _ in YoutubeDL({"quiet": True})._get_available_impersonate_targets()]
-    for spec in (ImpersonateTarget(browser, os="macos", os_version=major),
-                 ImpersonateTarget(browser, os="macos"),
-                 ImpersonateTarget(browser)):
-        hits = [t for t in avail if spec in t]
-        if hits:
-            return max(hits, key=lambda t: [int(n) for n in re.findall(r"\d+", t.version or "0")])
-    return None
+from . import reelpage
 
 MEDIA_DIR = Path("media")
 
@@ -82,43 +38,15 @@ def video_path(shortcode: str) -> Path | None:
     return None
 
 
-def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
-    """Download one reel. Returns (metadata as fetched, video path, WAV path)."""
+def fetch(url: str, page) -> tuple[dict, Path, Path | None]:
+    """Download one reel through `page` (see reelpage.anon_page).
+    Returns (metadata, video path, WAV path or None for a silent reel)."""
     MEDIA_DIR.mkdir(exist_ok=True)
-    opts = {
-        # Best video+audio, merged into one mp4 if Instagram serves them
-        # separately. We keep the video because extraction reads on-screen
-        # text from sampled frames.
-        "format": "bv*+ba/b",
-        # Ask for something close to STORE_HEIGHT rather than 1080p. Frames
-        # are downscaled to 800px for extraction anyway, so a bigger source
-        # only costs bandwidth, disk, and a re-encode. format_sort prefers
-        # the CLOSEST available resolution rather than requiring a match, so
-        # a creator who only publishes 1080p still works -- shrink() then
-        # handles it, as it did for everything before this.
-        "format_sort": [f"res:{STORE_HEIGHT}"],
-        "merge_output_format": "mp4",
-        "outtmpl": str(MEDIA_DIR / "%(id)s.%(ext)s"),
-        "cookiesfrombrowser": (browser,),
-        "quiet": True,
-        "noprogress": True,
-        # yt-dlp colorizes its error text; without this the escape codes end
-        # up stored in the posts.error column and make it unreadable.
-        "no_color": True,
-    }
-    target = impersonate_target(browser)
-    if target:
-        opts["impersonate"] = target
-    with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        src = Path(ydl.prepare_filename(info))
-        meta = ydl.sanitize_info(info)  # JSON-safe copy for raw_metadata
-    if not src.exists():
-        # after a merge the final extension can differ from what
-        # prepare_filename predicted; fall back to a directory scan
-        src = video_path(meta["id"]) or src
-
+    post, data = reelpage.fetch_reel(page, url)
+    src = MEDIA_DIR / f"{post['code']}.mp4"
+    src.write_bytes(data)
     src = shrink(src)
+    meta = reelpage.to_meta(post, duration_of(src))
 
     # Some reels genuinely have no audio track -- Instagram strips it from
     # posts that get copyright claims, which mostly bites older ones. That is
@@ -129,7 +57,7 @@ def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
     if not has_audio(src):
         return meta, src, None
 
-    wav = MEDIA_DIR / f"{meta['id']}.wav"
+    wav = MEDIA_DIR / f"{post['code']}.wav"
     proc = subprocess.run(
         ["ffmpeg", "-y", "-i", str(src),
          "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
@@ -139,6 +67,20 @@ def fetch(url: str, browser: str) -> tuple[dict, Path, Path]:
         # last part of stderr is where ffmpeg puts the actual error
         raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode(errors='replace')[-500:]}")
     return meta, src, wav
+
+
+def duration_of(video: Path) -> float | None:
+    """Seconds, from ffprobe; None if it can't tell. The page no longer
+    says (yt-dlp used to), and sample_frames needs it."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", str(video)],
+        capture_output=True, timeout=30,
+    )
+    try:
+        return float(proc.stdout.decode().strip())
+    except ValueError:
+        return None
 
 
 # What sample_frames() downscales to anyway, so storing more is keeping
