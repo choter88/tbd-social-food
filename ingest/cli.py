@@ -824,17 +824,29 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     `collect` then `batch` produces an unmistakable shape: forty profile
     scrolls back to back, then hours of nothing but downloads. No amount of
     jitter inside a phase hides the boundary between the phases. A bout is
-    a couple of profiles followed by a handful of their reels, browser
+    a couple of profiles followed by a handful of their reels, each browser
     opened and closed around it -- roughly what one person does in one
     sitting, repeated.
+
+    Two browsers, two jobs: the logged-in profile scrolls grids, the
+    anonymous one views reels (see reelpage). Profiles are bounded only by
+    the working-day windows; reels also by DAILY_REEL_CAP, after which
+    bouts go on profile-only until the roster is done.
 
     Everything durable already survives interruption (URLs are appended and
     the watermark recorded per creator, posts commit per reel), so a killed
     run still loses only whatever bout was in flight.
     """
+    until = breaker.blocked_until()
+    if until:
+        print(f"blocked until {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}) -- "
+              "not starting", file=sys.stderr)
+        return
+
     BOUT_CREATORS = (2, 4)     # profiles scrolled per bout
-    BOUT_FETCHES = (15, 30)    # reels fetched per bout
+    BOUT_FETCHES = (6, 10)     # reels viewed per bout: ~200/day over ~40-50 bouts
     BOUT_PAUSE = (30.0, 90.0)  # between bouts: the app gets closed for a bit
+    CAP = int(os.environ.get("DAILY_REEL_CAP", "200"))
     # Bouts alone still describe someone who never puts the phone down. Every
     # couple of hours, stop for about one -- overridable because how hard to
     # pace this is a judgement call that changes with how the account is
@@ -848,8 +860,13 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     if not handles:
         print(f"no creators in {from_file}", file=sys.stderr)
         return
-    plan, fresh = build_plan(conn, handles, None)
-    random.shuffle(plan)
+
+    def fresh_plan() -> list[tuple]:
+        plan, _ = build_plan(conn, handles, None)
+        random.shuffle(plan)
+        return plan
+
+    plan = fresh_plan()
     known = known_for_catchup(conn, path)
 
     # Anything collected on an earlier run but never fetched. Shuffled for
@@ -871,62 +888,91 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     # the drawn hour rather than up to a sitting past it.
     wake, bed = random.uniform(*pace.WAKE_RANGE), random.uniform(*pace.BED_RANGE)
     session_start, session_len = time.monotonic(), new_session()
+
+    def sleep_until_morning(seconds: float, why: str) -> None:
+        nonlocal plan, known, bed, session_start, session_len
+        print(f"--- {why} at {datetime.now():%H:%M}, up around "
+              f"{int(wake):02d}:{int(wake % 1 * 60):02d} ---", file=sys.stderr)
+        time.sleep(seconds)
+        bed = random.uniform(*pace.BED_RANGE)  # tonight's bedtime
+        session_start, session_len = time.monotonic(), new_session()
+        # A run can span days; without this the roster is visited once and
+        # every later day only drains the pool.
+        plan, known = fresh_plan(), known_for_catchup(conn, path)
+        print(f"--- new day: {len(plan)} creators to visit ---", file=sys.stderr)
+
     print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
-    while plan or pool:
-        if pace.night_length(datetime.now(), wake, bed):
-            wake = random.uniform(*pace.WAKE_RANGE)  # tomorrow's alarm
-            night = pace.night_length(datetime.now(), wake, bed)
-            print(f"--- bed at {datetime.now():%H:%M}, up around "
-                  f"{int(wake):02d}:{int(wake % 1 * 60):02d} ---", file=sys.stderr)
-            time.sleep(night)
-            bed = random.uniform(*pace.BED_RANGE)  # tonight's bedtime
-            session_start, session_len = time.monotonic(), new_session()
-        bout += 1
-        just_found: list[str] = []
-        group: list[tuple] = []
-        if plan:
-            k = random.randint(*BOUT_CREATORS)
-            group, plan = plan[:k], plan[k:]
-        print(f"\n--- bout {bout}: {len(group)} profile(s), "
-              f"{len(pool)} url(s) pooled ---", file=sys.stderr)
+    try:
+        while plan or pool:
+            now = datetime.now()
+            capped = breaker.reels_today(conn) >= CAP
+            if pace.night_length(now, wake, bed):
+                wake = random.uniform(*pace.WAKE_RANGE)  # tomorrow's alarm
+                sleep_until_morning(pace.night_length(now, wake, bed), "bed")
+                continue
+            if capped and not plan:
+                wake = random.uniform(*pace.WAKE_RANGE)
+                sleep_until_morning(pace.until_wake(now, wake),
+                                    f"reel cap ({CAP}) reached and roster done")
+                continue
+            bout += 1
+            just_found: list[str] = []
+            group: list[tuple] = []
+            if plan:
+                k = random.randint(*BOUT_CREATORS)
+                group, plan = plan[:k], plan[k:]
+            print(f"\n--- bout {bout}: {len(group)} profile(s), "
+                  f"{len(pool)} url(s) pooled"
+                  f"{', reel cap reached: profiles only' if capped else ''} ---",
+                  file=sys.stderr)
 
-        def flush(handle, urls, watermark, _found=just_found):
-            ts = now_iso()
-            if urls:
-                with urls_file.open("a") as fh:
-                    fh.write(f"# @{handle} — {len(urls)} reels collected {ts[:10]}\n")
-                    fh.write("".join(u + "\n" for u in urls))
-                _found.extend(urls)
-            db.record_creator_run(conn, handle, watermark, len(urls), ts)
-            print(f"@{handle}: {len(urls)} new", file=sys.stderr)
+            def flush(handle, urls, watermark, _found=just_found):
+                # Fires after each creator finishes, not once at the end of the
+                # whole run -- a multi-creator pass can take a long time, and
+                # without this, killing it (or a crash) mid-run loses every
+                # creator's results, not just the one in progress.
+                ts = now_iso()
+                if urls:
+                    with urls_file.open("a") as fh:
+                        fh.write(f"# @{handle} — {len(urls)} reels collected {ts[:10]}\n")
+                        fh.write("".join(u + "\n" for u in urls))
+                    _found.extend(urls)
+                db.record_creator_run(conn, handle, watermark, len(urls), ts)
+                print(f"@{handle}: {len(urls)} new", file=sys.stderr)
 
-        if group:
-            _, _, errors = collect.collect(group, browser, known, on_done=flush)
-            for handle, err in errors.items():
-                print(f"  failed: @{handle} — {err}", file=sys.stderr)
-            pool.extend(just_found)
+            if group:
+                _, _, errors = collect.collect(group, browser, known, on_done=flush)
+                for handle, err in errors.items():
+                    print(f"  failed: @{handle} — {err}", file=sys.stderr)
+                pool.extend(just_found)
 
-        chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
-        if chunk:
-            done, _ = fetch_urls(conn, chunk)
-            fetched_total += done
-            taken = set(chunk)
-            pool = [u for u in pool if u not in taken]
+            if not capped:
+                chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
+                if chunk:
+                    done, _ = fetch_urls(conn, chunk)
+                    fetched_total += done
+                    taken = set(chunk)
+                    pool = [u for u in pool if u not in taken]
 
-        if not (plan or pool):
-            break
-        if time.monotonic() - session_start >= session_len:
-            # Deliberately not pace.jitter: its long-break multiplier would
-            # occasionally turn an hour off into most of a day.
-            rest = random.uniform(*BREAK) * 60
-            print(f"--- done for now, back in {rest / 60:.0f}m "
-                  f"({now_iso()[11:16]}) ---", file=sys.stderr)
-            time.sleep(rest)
-            session_start, session_len = time.monotonic(), new_session()
-        else:
-            nap = pace.jitter(*BOUT_PAUSE)
-            print(f"--- pausing {nap:.0f}s ---", file=sys.stderr)
-            time.sleep(nap)
+            if not (plan or pool):
+                break
+            if time.monotonic() - session_start >= session_len:
+                # Deliberately not pace.jitter: its long-break multiplier would
+                # occasionally turn an hour off into most of a day.
+                rest = random.uniform(*BREAK) * 60
+                print(f"--- done for now, back in {rest / 60:.0f}m "
+                      f"({now_iso()[11:16]}) ---", file=sys.stderr)
+                time.sleep(rest)
+                session_start, session_len = time.monotonic(), new_session()
+            else:
+                nap = pace.jitter(*BOUT_PAUSE)
+                print(f"--- pausing {nap:.0f}s ---", file=sys.stderr)
+                time.sleep(nap)
+    except breaker.Blocked as e:
+        until = breaker.trip(str(e))
+        print(f"\nBLOCKED by Instagram ({e}). Stopping now; no run will start "
+              f"before {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}).",
+              file=sys.stderr)
 
     print(f"\ndone: {bout} bouts, {fetched_total} reels fetched", file=sys.stderr)
     prune_batch_file(conn, path)
