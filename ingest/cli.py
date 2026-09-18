@@ -5,6 +5,7 @@ import csv
 import json
 import os
 import random
+import re
 import tempfile
 import base64
 import sqlite3
@@ -256,6 +257,81 @@ def prune_batch_file(conn, path: str) -> None:
         Path(path).write_text("\n".join(kept) + "\n")
         print(f"removed {removed} finished urls from {path} "
               f"(kept: pending/failed reels + comment history)")
+
+
+def prune_urls(conn, path: str, keep: int, dry_run: bool,
+               pruned_path: str | None = None) -> tuple[int, int]:
+    """Cap each creator's pending backlog at its `keep` newest reels.
+
+    Blocks are appended per run, so a creator's later blocks hold newer
+    reels; within a block the order is the grid's, newest first. So
+    "newest" walks that creator's blocks last-to-first, top-to-bottom.
+    Finished (`ok`) lines are dropped as prune_batch_file does; exhausted
+    ones are kept as it keeps them; comment and blank lines survive.
+    Dropped pending lines are appended to urls.pruned.txt under their block
+    comment, so nothing is lost -- only demoted. Returns (kept, dropped).
+
+    Catch-up is unaffected: a creator's newest reels are all either kept
+    here or already in posts, so a scroll meets KNOWN_RUN_TO_STOP known
+    reels before it reaches the dropped tail.
+    """
+    lines = Path(path).read_text().splitlines()
+    # (line index, handle, block number) for every pending url line
+    pending: list[tuple[int, str | None, int]] = []
+    finished: set[int] = set()
+    handle, block = None, 0
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("#"):
+            m = re.match(r"#\s*@(\S+)", s)
+            if m:
+                handle, block = m.group(1), block + 1
+            continue
+        if not s:
+            continue
+        sc = fetch.parse_shortcode(s)
+        if sc and db.post_ok(conn, sc):
+            finished.add(i)
+        elif sc and db.post_exhausted(conn, sc):
+            continue          # not pending, not dropped: left for the record
+        else:
+            pending.append((i, handle, block))
+
+    keep_idx: set[int] = set()
+    by_handle: dict[str | None, list[tuple[int, int]]] = {}
+    for i, h, b in pending:
+        by_handle.setdefault(h, []).append((b, i))
+    for entries in by_handle.values():
+        # later block first, then file order within the block
+        entries.sort(key=lambda bi: (-bi[0], bi[1]))
+        keep_idx.update(i for _, i in entries[:keep])
+    drop_idx = {i for i, _, _ in pending} - keep_idx
+
+    if dry_run:
+        print(f"dry run: would keep {len(keep_idx)} pending urls, drop "
+              f"{len(drop_idx)} (and {len(finished)} finished) from {path}")
+        return len(keep_idx), len(drop_idx)
+
+    out, dropped_lines, last_comment = [], [], None
+    for i, line in enumerate(lines):
+        if line.strip().startswith("#"):
+            last_comment = line
+        if i in finished or i in drop_idx:
+            if i in drop_idx:
+                if last_comment and (not dropped_lines or dropped_lines[-1] != last_comment):
+                    dropped_lines.append(last_comment)
+                    last_comment = None
+                dropped_lines.append(line)
+            continue
+        out.append(line)
+    Path(path).write_text("\n".join(out) + "\n")
+    target = pruned_path or "urls.pruned.txt"
+    if dropped_lines:
+        with Path(target).open("a") as fh:
+            fh.write("\n".join(dropped_lines) + "\n")
+    print(f"kept {len(keep_idx)} pending urls (newest {keep} per creator), "
+          f"dropped {len(drop_idx)} to {target}, removed {len(finished)} finished")
+    return len(keep_idx), len(drop_idx)
 
 
 def cmd_reextract(conn, post_id: int | None, failed_only: bool = False,
@@ -1710,6 +1786,12 @@ def main() -> None:
     p.add_argument("--out", default="frames-sheet.html",
                    help="where to write the page (default frames-sheet.html)")
 
+    p = sub.add_parser("prune-urls",
+                       help="cap each creator's pending backlog at its newest N reels")
+    p.add_argument("file", nargs="?", default="urls.txt")
+    p.add_argument("--keep", type=int, default=50)
+    p.add_argument("--dry-run", action="store_true")
+
     p = sub.add_parser("prune",
                        help="delete transcribed reels' .wav files; with "
                             "--videos, delete videos that have given up "
@@ -1830,6 +1912,8 @@ def main() -> None:
             cmd_frames_sheet(conn, args.specs, args.out)
         elif args.cmd == "prune":
             cmd_prune(conn, args.dry_run, args.videos)
+        elif args.cmd == "prune-urls":
+            prune_urls(conn, args.file, args.keep, args.dry_run)
         elif args.cmd == "export":
             cmd_export(conn)
         elif args.cmd == "export-verdicts":
