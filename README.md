@@ -4,7 +4,7 @@ Local pipeline that turns Instagram Reel URLs (food reviewers reviewing
 restaurants) into structured rows in SQLite:
 
 ```
-URL -> fetch (yt-dlp) -> transcribe (whisper) -> structure (Claude) -> SQLite
+URL -> fetch (browser) -> transcribe (whisper) -> structure (Claude) -> SQLite
                                                   ^ reads caption, transcript,
                                                     and sampled video frames
 ```
@@ -72,22 +72,29 @@ cp .env.example .env
 
 `.env` is gitignored. Never commit keys.
 
-### 5. Instagram cookies
+### 5. Two browser profiles
 
-Fetching uses `yt-dlp --cookies-from-browser`: it reads your logged-in
-Instagram session straight from your browser, so there is no cookies file to
-manage (or accidentally commit). Just be logged in to Instagram in Chrome.
-Use a different browser with `--browser firefox` (or set `COOKIES_BROWSER`
-in `.env`).
+Two Playwright Chromium profiles, two jobs, both gitignored:
 
-Note: on macOS the first run may pop a keychain prompt — that's yt-dlp
-asking permission to read the browser's cookie store.
+- **`.pw-profile/`** is logged in. It only ever scrolls creators' `/reels/`
+  grids (`ingest collect`, and the collect half of `ingest run`). Its
+  session is borrowed from Safari's cookies (`COOKIES_BROWSER`, via yt-dlp's
+  cookie reader) **only when the profile has none** — never re-injected over
+  a live session, so its device cookies stay put.
+- **`.pw-anon/`** is never logged in. Every reel is fetched here: the page
+  is loaded like a viewer would, the post data Instagram inlines is read,
+  and the MP4 is downloaded from inside the page. Public reels need no
+  account, so the heavy path has no account to flag.
 
-This is intended for fetching your own saved posts, from your own IP, with
-your own session. Batch mode sleeps a random `BATCH_SLEEP_MIN`–`BATCH_SLEEP_MAX`
-seconds (default 3–5s) between fetches — some pacing, deliberately not zero.
-Widen it in `.env` if you're doing a large batch and want more headroom
-against Instagram's automation detection.
+This is intended for your own IP and your own session. Reels are paced with
+`BATCH_SLEEP_MIN`–`BATCH_SLEEP_MAX` seconds between them and capped at
+`DAILY_REEL_CAP` (default 200) page loads per local day; profiles are bounded
+only by the working-day windows described under `ingest run`.
+
+A login wall or a checkpoint from either profile stops the run immediately
+and writes `.blocked-until` (now + `BLOCK_COOLOFF_HOURS`, default 12); no run
+starts before then. Check Instagram in Safari yourself first, then delete the
+file if you're sure it has cleared.
 
 ## Usage
 
@@ -180,6 +187,10 @@ ingest collect --from creators.txt --deep --limit 300 >> urls.txt
 # phases -- this is what the scheduled run uses. A couple of profiles, then
 # a handful of their reels, browser opened and closed around each bout.
 ingest run --from creators.txt --urls urls.txt
+
+# cap each creator's pending backlog at its newest 50 (dropped lines go to
+# urls.pruned.txt, so nothing is lost). --dry-run to see the counts first.
+ingest prune-urls --keep 50
 ```
 
 `collect` then `batch` has an obvious shape from the outside: forty profile
@@ -191,6 +202,11 @@ purely random draw would erase it), the rest from the backlog. Everything
 durable still commits as it goes -- URLs appended and the watermark recorded
 per creator, posts per reel -- so a killed run loses only the bout in
 flight. `collect` and `batch` remain available and unchanged for one-offs.
+
+Once `DAILY_REEL_CAP` reel pages have been loaded today, bouts carry on
+profile-only until the roster is done, then the run sleeps to the next
+morning. The creator plan is rebuilt every morning, so a run that spans days
+revisits the whole roster daily rather than draining the pool after day one.
 
 Bouts on their own still describe someone who never puts the phone down, so
 every 3.5-5h the run stops for 45-75 minutes, and it keeps a person's hours:
@@ -214,7 +230,7 @@ soon as *that creator* finishes, not once at the end of the whole
 through only loses whatever the current creator was still scrolling, not
 everyone already done.
 
-Incremental mode is still bounded by `FIRST_RUN_LIMIT` (100), not truly
+Incremental mode is still bounded by `FIRST_RUN_LIMIT` (50), not truly
 unbounded, on purpose: catch-up depends on this creator's previously
 collected reels having actually made it into `posts` (i.e. a `batch` run
 reached them). If a run collects a creator's URLs but gets interrupted
@@ -626,8 +642,10 @@ Finally, two things that are per-machine and do not transfer:
 - **Log in to Instagram in Safari** (or whatever `COOKIES_BROWSER` names).
   Cookies live in that browser's store, not in this repo.
 - **Grant Full Disk Access to Terminal** in System Settings → Privacy &
-  Security, so yt-dlp can read Safari's cookie store. Permissions apply only
-  to newly launched processes, so restart Terminal afterwards.
+  Security, so `collect` can read Safari's cookie store (it uses yt-dlp's
+  cookie reader). Only needed while `.pw-profile/` has no session of its
+  own. Permissions apply only to newly launched processes, so restart
+  Terminal afterwards.
 
 Verify with a single reel before starting a long batch:
 
