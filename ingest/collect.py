@@ -101,6 +101,21 @@ def has_session(ctx) -> bool:
                for c in ctx.cookies("https://www.instagram.com"))
 
 
+def _bring_to_front(playwright, page) -> None:
+    """Playwright's Chromium is launched as a background process, so its
+    window opens behind whatever is frontmost -- and invisibly, if that is
+    a full-screen app. `open` on the running bundle activates it the way
+    clicking its Dock icon would."""
+    import subprocess
+    try:
+        page.bring_to_front()
+        exe = Path(playwright.chromium.executable_path)
+        app = next(q for q in exe.parents if q.suffix == ".app")
+        subprocess.run(["open", str(app)], capture_output=True, timeout=10)
+    except Exception:
+        pass  # cosmetic: the window is there either way
+
+
 def login(timeout_s: int = 300) -> bool:
     """`ingest login`: open the logged-in profile at Instagram's login page
     and wait for you to sign in there. The session then persists in
@@ -118,6 +133,7 @@ def login(timeout_s: int = 300) -> bool:
                 return True
             page = ctx.pages[0] if ctx.pages else ctx.new_page()
             page.goto("https://www.instagram.com/accounts/login/")
+            _bring_to_front(p, page)
             print(f"log in to Instagram in the window that just opened "
                   f"(waiting up to {timeout_s // 60} min)...", file=sys.stderr)
             try:
