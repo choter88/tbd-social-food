@@ -15,14 +15,16 @@
          permitted" even though the identical command works fine typed into
          a Terminal window by hand. Running inside Terminal sidesteps this
          instead of chasing FDA grants for a venv binary that changes path
-         every time the venv is rebuilt. run-ingest.sh's own output is
+         every time the venv is rebuilt. SCHEDULED=1 is how the script
+         knows it is this job and not a person, and applies its random
+         start delay. run-ingest.sh's own output is
          redirected explicitly here, since launchd's StandardOutPath below
          would otherwise only capture osascript's own (empty) output. -->
     <key>ProgramArguments</key>
     <array>
         <string>/usr/bin/osascript</string>
         <string>-e</string>
-        <string>tell application "Terminal" to do script "/Users/choclaw/tbd-social-food/run-ingest.sh >> /Users/choclaw/tbd-social-food/scheduled.log 2>&amp;1; exit"</string>
+        <string>tell application "Terminal" to do script "SCHEDULED=1 /Users/choclaw/tbd-social-food/run-ingest.sh >> /Users/choclaw/tbd-social-food/scheduled.log 2>&amp;1; exit"</string>
     </array>
 
     <key>StartCalendarInterval</key>

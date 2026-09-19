@@ -1,0 +1,196 @@
+"""Fetch one reel the way a browser does: load the page, read the post
+object Instagram inlines into it, download the MP4 from inside the page.
+
+Replaces yt-dlp on the Instagram path. yt-dlp never loaded a page -- one
+API call per reel, from a client that was not the browser holding the
+session -- and that shape is what got the account a checkpoint. Here every
+request is the browser's own, in a profile that is never logged in: public
+reel pages need no account, so the heavy path has no account to flag.
+"""
+
+import base64
+import json
+import re
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlparse
+
+from . import pace
+from .breaker import Blocked
+
+ANON_PROFILE_DIR = Path(".pw-anon")
+
+# Logged out the page says "Post isn't available"; logged in, "Sorry, this
+# page isn't available." Match the part they share.
+UNAVAILABLE_RE = re.compile(r"isn.t available|not available|page not found", re.I)
+CHALLENGE_RE = re.compile(r"try again later|wait a few minutes|suspicious|confirm it.s you", re.I)
+
+
+class ReelUnavailable(Exception):
+    """This reel, not the session: deleted, private, an image post, or a
+    page that could not be read. `outcome` is one of unavailable / no_video
+    / unknown. Recorded as fetch_failed on the post row, never fatal."""
+
+    def __init__(self, outcome: str, detail: str = ""):
+        super().__init__(f"{outcome}: {detail}" if detail else outcome)
+        self.outcome = outcome
+
+
+def classify(url: str, text: str, has_post: bool, has_login_form: bool = False,
+             status: int | None = None) -> str:
+    """What kind of page came back. Block signals are checked first: a
+    challenge page can carry leftover state that looks like a post."""
+    path = urlparse(url).path
+    if "/challenge" in path or status == 429 or CHALLENGE_RE.search(text or ""):
+        return "challenge"
+    if path.startswith("/accounts/login") or has_login_form:
+        return "login_wall"
+    if has_post:
+        return "ok"
+    if UNAVAILABLE_RE.search(text or ""):
+        return "unavailable"
+    return "unknown"
+
+
+def find_post(obj, shortcode: str) -> dict | None:
+    """The media object for `shortcode` anywhere inside `obj`.
+
+    Instagram nests it a dozen levels deep under Relay bookkeeping whose
+    shape changes; walking for the object itself survives that. The
+    real one carries media_type; caption/comment objects can repeat the
+    code without it.
+    """
+    stack = [obj]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            if cur.get("code") == shortcode and "media_type" in cur:
+                return cur
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return None
+
+
+def pick_video(versions: list[dict], min_height: int = 800) -> dict:
+    """The rendition to download: the smallest at least `min_height` tall
+    (frames are read at 800px, more is bandwidth), else the largest. When
+    Instagram omits sizes, the lowest `type` number is its best one."""
+    if not versions:
+        raise ReelUnavailable("no_video", "no video_versions -- image or carousel post")
+    sized = [v for v in versions if v.get("height")]
+    if sized:
+        tall = [v for v in sized if v["height"] >= min_height]
+        return min(tall, key=lambda v: v["height"]) if tall else max(sized, key=lambda v: v["height"])
+    return min(versions, key=lambda v: v.get("type", 999))
+
+
+def to_meta(post: dict, duration: float | None) -> dict:
+    """The keys the rest of the pipeline reads (process_url, cli._handle),
+    named as yt-dlp named them so nothing downstream changes, plus the
+    whole post object under `ig`."""
+    user = post.get("user") or post.get("owner") or {}
+    cap = post.get("caption")
+    ts = post.get("taken_at")
+    return {
+        "id": post["code"],
+        "channel": user.get("username"),
+        "uploader": user.get("full_name"),
+        "uploader_id": str(user.get("pk") or user.get("id") or ""),
+        "description": cap.get("text") if isinstance(cap, dict) else cap,
+        "timestamp": ts,
+        "upload_date": datetime.fromtimestamp(ts, timezone.utc).strftime("%Y%m%d") if ts else None,
+        "duration": duration,
+        "source": "reelpage",
+        "ig": post,
+    }
+
+
+# Instagram inlines the post as JSON in the HTML, so the object is there at
+# DOMContentLoaded. Any redirect to a login or challenge page happens as
+# navigation, which goto follows before returning.
+_JSON_SCRIPTS = 'script[type="application/json"]'
+
+# Runs inside the page: the browser fetches the CDN URL with its own
+# identity, and the bytes come back to Python as base64. FileReader does
+# the encoding without building a 10 MB string by hand.
+_DOWNLOAD_JS = """async (url) => {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('cdn ' + r.status);
+  const blob = await r.blob();
+  return await new Promise((res, rej) => {
+    const fr = new FileReader();
+    fr.onload = () => res(fr.result.split(',')[1]);
+    fr.onerror = () => rej(fr.error);
+    fr.readAsDataURL(blob);
+  });
+}"""
+
+
+@contextmanager
+def anon_page():
+    """A page in the never-logged-in profile. Persistent so its device
+    cookies stay put across bouts -- a client that keeps its identity, as
+    opposed to one that changes shape every few minutes."""
+    from playwright.sync_api import sync_playwright  # lazy: heavy import
+    with sync_playwright() as p:
+        ctx = p.chromium.launch_persistent_context(str(ANON_PROFILE_DIR), headless=False)
+        try:
+            yield ctx.pages[0] if ctx.pages else ctx.new_page()
+        finally:
+            ctx.close()
+
+
+def _page_text(page) -> str:
+    try:
+        return page.evaluate("document.body ? document.body.innerText : ''")[:4000]
+    except Exception:
+        return ""
+
+
+def _find_post_in_page(page, shortcode: str) -> dict | None:
+    blobs = page.eval_on_selector_all(_JSON_SCRIPTS, "els => els.map(e => e.textContent)")
+    for blob in blobs:
+        try:
+            post = find_post(json.loads(blob), shortcode)
+        except (ValueError, RecursionError):
+            continue
+        if post:
+            return post
+    return None
+
+
+def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple[dict, bytes]:
+    """Load the reel page, read its post object, download the MP4 in-page.
+
+    Returns (post object, mp4 bytes). Raises Blocked on a login wall or
+    challenge (the session, not the reel), ReelUnavailable otherwise.
+    """
+    try:
+        resp = page.goto(url, wait_until="load")
+    except Exception as e:
+        raise ReelUnavailable("unknown", f"navigation failed: {e}") from None
+    status = resp.status if resp else None
+    page.wait_for_timeout(1500)  # late client-side redirects (login/challenge) land here
+
+    from .fetch import parse_shortcode  # local: fetch imports this module
+    code = parse_shortcode(page.url) or parse_shortcode(url)
+    post = _find_post_in_page(page, code) if code else None
+    outcome = classify(page.url, _page_text(page), post is not None,
+                       page.locator('input[name="username"]').count() > 0, status)
+    if outcome in ("login_wall", "challenge"):
+        raise Blocked(f"{outcome} at {page.url}", "anon")
+    if outcome != "ok":
+        raise ReelUnavailable(outcome, page.url)
+
+    # The logged-out signup modal: a person closes it, then watches a bit.
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(pace.jitter(*dwell) * 1000)
+
+    video = pick_video(post.get("video_versions") or [])
+    try:
+        b64 = page.evaluate(_DOWNLOAD_JS, video["url"])
+    except Exception as e:
+        raise ReelUnavailable("unknown", f"in-page download failed: {e}") from None
+    return post, base64.b64decode(b64)

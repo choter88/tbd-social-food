@@ -5,6 +5,7 @@ import csv
 import json
 import os
 import random
+import re
 import tempfile
 import base64
 import sqlite3
@@ -17,28 +18,41 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import collect, contacts, db, extract, fetch, frames, geocode, pace, transcribe
+from . import (breaker, collect, contacts, db, extract, fetch, frames, geocode,
+               pace, reelpage, transcribe)
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def process_url(conn, url: str, browser: str) -> None:
+def process_url(conn, url: str, page) -> str:
     """One reel end to end. Any stage failure is recorded on the post row and
     swallowed — a batch run must never die on one bad URL."""
     print(f"-> {url}")
     ts = now_iso()
     try:
-        meta, video, wav = fetch.fetch(url, browser)
-    except Exception as e:
+        meta, video, wav = fetch.fetch(url, page)
+    except reelpage.ReelUnavailable as e:
+        # This reel, not the session -- Blocked is the other case and is
+        # deliberately not caught here: it has to stop the whole run.
         # No metadata yet, so key the row on the URL-parsed shortcode
         # (or the URL itself for nonstandard links — still unique).
-        db.upsert_post(conn, url=url, shortcode=fetch.parse_shortcode(url) or url,
-                       status="fetch_failed", error=str(e)[:1000], fetched_at=ts)
-        n = db.bump_attempts(conn, fetch.parse_shortcode(url) or url)
+        sc = fetch.parse_shortcode(url) or url
+        db.upsert_post(conn, url=url, shortcode=sc, status="fetch_failed",
+                       error=str(e)[:1000], fetched_at=ts)
+        n = db.bump_attempts(conn, sc)
+        if e.outcome == "no_video":
+            db.exhaust(conn, sc)
         print(f"   fetch failed (try {n}): {e}")
-        return
+        return e.outcome
+    except Exception as e:
+        sc = fetch.parse_shortcode(url) or url
+        db.upsert_post(conn, url=url, shortcode=sc, status="fetch_failed",
+                       error=str(e)[:1000], fetched_at=ts)
+        n = db.bump_attempts(conn, sc)
+        print(f"   fetch failed (try {n}): {e}")
+        return "unknown"
 
     upload_date = meta.get("upload_date")  # yt-dlp format is YYYYMMDD
     if upload_date and len(upload_date) == 8:
@@ -71,7 +85,7 @@ def process_url(conn, url: str, browser: str) -> None:
             db.upsert_post(conn, **common, status="transcribe_failed",
                            error=str(e)[:1000])
             print(f"   transcribe failed: {e}")
-            return
+            return "ok"
 
     low = transcribe.is_low_content(transcript)
     post_id = db.upsert_post(conn, **common, transcript=transcript,
@@ -89,6 +103,7 @@ def process_url(conn, url: str, browser: str) -> None:
     # text often name the restaurant and location even when nobody speaks.
     frames = fetch.sample_frames(video, meta.get("duration") or 0)
     run_extraction(conn, post_id, common["caption"], transcript, frames)
+    return "ok"
 
 
 def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
@@ -118,54 +133,69 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
 MAX_CONSECUTIVE_FAILURES = 10
 
 
-def fetch_urls(conn, urls: list[str], browser: str, force: bool = False) -> tuple[int, int]:
-    """Fetch each URL in order, pacing between actual downloads.
+def fetch_urls(conn, urls: list[str], force: bool = False) -> tuple[int, int]:
+    """Fetch each URL in order through the anonymous browser, pacing between
+    actual downloads. Shared by `batch` and `run`. Returns (fetched, skipped).
 
-    Shared by `batch` and `run`. Returns (fetched, skipped).
+    Raises Blocked -- straight from a login wall or challenge, or after
+    UNKNOWN_STREAK_TO_TRIP unreadable pages in a row. Nothing here retries
+    into a block; the caller trips the breaker and ends the run.
     """
-    fetched = skipped = broken = 0
+    todo = []
+    skipped = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)
         if not force and sc and (db.post_ok(conn, sc) or db.post_exhausted(conn, sc)):
             skipped += 1
-            continue
-        if fetched:
-            # Randomized delay between Instagram fetches — only between
-            # actual fetches, skipped URLs don't cost a sleep. Deliberately
-            # not zero: some pacing between bulk fetches from one account
-            # is still lower-risk than back-to-back requests.
-            lo = float(os.environ.get("BATCH_SLEEP_MIN", "3"))
-            hi = float(os.environ.get("BATCH_SLEEP_MAX", "5"))
-            delay = pace.jitter(lo, hi)
-            if delay >= 0.5:  # a "sleeping 0s" line per reel is just log noise
-                print(f"   sleeping {delay:.0f}s")
-                time.sleep(delay)
-        fetched += 1
-        try:
-            process_url(conn, url, browser)
-            broken = 0
-        except Exception as e:
-            # process_url records per-stage failures on the post row itself,
-            # so getting here means something outside those handlers broke --
-            # a locked database, a full disk. Its docstring already promises
-            # a run never dies on one URL; that promise had a hole in it
-            # (db.insert_extraction sits outside run_extraction's try) and an
-            # eight-hour run died in it. The url stays pending, so it retries.
-            broken += 1
-            print(f"   ABORTED: {type(e).__name__}: {e}")
-            try:
-                conn.rollback()
-            except Exception:
-                pass
-            if broken >= MAX_CONSECUTIVE_FAILURES:
-                # Systemic, not one bad reel. Stopping beats spending the
-                # night downloading and transcribing thousands of reels only
-                # to fail at the last step of each.
-                print(f"stopping: {broken} reels in a row failed outside "
-                      f"their own error handling", file=sys.stderr)
-                break
-    return fetched, skipped
+        else:
+            todo.append(url)
+    if not todo:
+        return 0, skipped   # no browser for nothing to do
 
+    fetched = broken = unknown = 0
+    with reelpage.anon_page() as page:
+        for url in todo:
+            if fetched:
+                # Randomized delay between reel pages -- only between actual
+                # fetches, skipped URLs don't cost a sleep.
+                lo = float(os.environ.get("BATCH_SLEEP_MIN", "3"))
+                hi = float(os.environ.get("BATCH_SLEEP_MAX", "5"))
+                delay = pace.jitter(lo, hi)
+                if delay >= 0.5:  # a "sleeping 0s" line per reel is just log noise
+                    print(f"   sleeping {delay:.0f}s")
+                    time.sleep(delay)
+            fetched += 1
+            try:
+                outcome = process_url(conn, url, page)
+                broken = 0
+            except breaker.Blocked:
+                raise
+            except Exception as e:
+                # process_url records per-stage failures on the post row itself,
+                # so getting here means something outside those handlers broke --
+                # a locked database, a full disk. Its docstring already promises
+                # a run never dies on one URL; that promise had a hole in it
+                # (db.insert_extraction sits outside run_extraction's try) and an
+                # eight-hour run died in it. The url stays pending, so it retries.
+                broken += 1
+                print(f"   ABORTED: {type(e).__name__}: {e}")
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+                if broken >= MAX_CONSECUTIVE_FAILURES:
+                    # Systemic, not one bad reel. Stopping beats spending the
+                    # night downloading and transcribing thousands of reels only
+                    # to fail at the last step of each.
+                    print(f"stopping: {broken} reels in a row failed outside "
+                          f"their own error handling", file=sys.stderr)
+                    break
+                continue
+            unknown = unknown + 1 if outcome == "unknown" else 0
+            if unknown >= breaker.UNKNOWN_STREAK_TO_TRIP:
+                raise breaker.Blocked(
+                    f"{unknown} reel pages in a row came back unreadable", "anon")
+    return fetched, skipped
 
 def pending_urls(conn, path: str) -> list[str]:
     """URLs in a batch file whose reel is not already ingested."""
@@ -183,7 +213,7 @@ def pending_urls(conn, path: str) -> list[str]:
     return out
 
 
-def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
+def cmd_batch(conn, path: str, force: bool) -> None:
     lines = Path(path).read_text().splitlines()
     urls = [u.strip() for u in lines if u.strip() and not u.strip().startswith("#")]
     # urls.txt is grouped by creator in grid order, so processing it top to
@@ -191,10 +221,14 @@ def cmd_batch(conn, path: str, browser: str, force: bool) -> None:
     # next -- a crawler's order. Shuffle the fetches; the file itself keeps
     # its order (prune rewrites it from the original lines).
     random.shuffle(urls)
-    fetched, skipped = fetch_urls(conn, urls, browser, force)
-    print(f"done: {fetched} processed, {skipped} skipped")
+    try:
+        fetched, skipped = fetch_urls(conn, urls, force)
+        print(f"done: {fetched} processed, {skipped} skipped")
+    except breaker.Blocked as e:
+        until = breaker.trip(str(e))
+        print(f"BLOCKED by Instagram ({e}) -- no run will start before "
+              f"{until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE})", file=sys.stderr)
     prune_batch_file(conn, path)
-
 
 def prune_batch_file(conn, path: str) -> None:
     """Drop lines whose reel is now `ok` from a URL file.
@@ -223,6 +257,81 @@ def prune_batch_file(conn, path: str) -> None:
         Path(path).write_text("\n".join(kept) + "\n")
         print(f"removed {removed} finished urls from {path} "
               f"(kept: pending/failed reels + comment history)")
+
+
+def prune_urls(conn, path: str, keep: int, dry_run: bool,
+               pruned_path: str | None = None) -> tuple[int, int]:
+    """Cap each creator's pending backlog at its `keep` newest reels.
+
+    Blocks are appended per run, so a creator's later blocks hold newer
+    reels; within a block the order is the grid's, newest first. So
+    "newest" walks that creator's blocks last-to-first, top-to-bottom.
+    Finished (`ok`) lines are dropped as prune_batch_file does; exhausted
+    ones are kept as it keeps them; comment and blank lines survive.
+    Dropped pending lines are appended to urls.pruned.txt under their block
+    comment, so nothing is lost -- only demoted. Returns (kept, dropped).
+
+    Catch-up is unaffected: a creator's newest reels are all either kept
+    here or already in posts, so a scroll meets KNOWN_RUN_TO_STOP known
+    reels before it reaches the dropped tail.
+    """
+    lines = Path(path).read_text().splitlines()
+    # (line index, handle, block number) for every pending url line
+    pending: list[tuple[int, str | None, int]] = []
+    finished: set[int] = set()
+    handle, block = None, 0
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("#"):
+            m = re.match(r"#\s*@(\S+)", s)
+            if m:
+                handle, block = m.group(1), block + 1
+            continue
+        if not s:
+            continue
+        sc = fetch.parse_shortcode(s)
+        if sc and db.post_ok(conn, sc):
+            finished.add(i)
+        elif sc and db.post_exhausted(conn, sc):
+            continue          # not pending, not dropped: left for the record
+        else:
+            pending.append((i, handle, block))
+
+    keep_idx: set[int] = set()
+    by_handle: dict[str | None, list[tuple[int, int]]] = {}
+    for i, h, b in pending:
+        by_handle.setdefault(h, []).append((b, i))
+    for entries in by_handle.values():
+        # later block first, then file order within the block
+        entries.sort(key=lambda bi: (-bi[0], bi[1]))
+        keep_idx.update(i for _, i in entries[:keep])
+    drop_idx = {i for i, _, _ in pending} - keep_idx
+
+    if dry_run:
+        print(f"dry run: would keep {len(keep_idx)} pending urls, drop "
+              f"{len(drop_idx)} (and {len(finished)} finished) from {path}")
+        return len(keep_idx), len(drop_idx)
+
+    out, dropped_lines, last_comment = [], [], None
+    for i, line in enumerate(lines):
+        if line.strip().startswith("#"):
+            last_comment = line
+        if i in finished or i in drop_idx:
+            if i in drop_idx:
+                if last_comment and (not dropped_lines or dropped_lines[-1] != last_comment):
+                    dropped_lines.append(last_comment)
+                    last_comment = None
+                dropped_lines.append(line)
+            continue
+        out.append(line)
+    Path(path).write_text("\n".join(out) + "\n")
+    target = pruned_path or "urls.pruned.txt"
+    if dropped_lines:
+        with Path(target).open("a") as fh:
+            fh.write("\n".join(dropped_lines) + "\n")
+    print(f"kept {len(keep_idx)} pending urls (newest {keep} per creator), "
+          f"dropped {len(drop_idx)} to {target}, removed {len(finished)} finished")
+    return len(keep_idx), len(drop_idx)
 
 
 def cmd_reextract(conn, post_id: int | None, failed_only: bool = False,
@@ -791,17 +900,29 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     `collect` then `batch` produces an unmistakable shape: forty profile
     scrolls back to back, then hours of nothing but downloads. No amount of
     jitter inside a phase hides the boundary between the phases. A bout is
-    a couple of profiles followed by a handful of their reels, browser
+    a couple of profiles followed by a handful of their reels, each browser
     opened and closed around it -- roughly what one person does in one
     sitting, repeated.
+
+    Two browsers, two jobs: the logged-in profile scrolls grids, the
+    anonymous one views reels (see reelpage). Profiles are bounded only by
+    the working-day windows; reels also by DAILY_REEL_CAP, after which
+    bouts go on profile-only until the roster is done.
 
     Everything durable already survives interruption (URLs are appended and
     the watermark recorded per creator, posts commit per reel), so a killed
     run still loses only whatever bout was in flight.
     """
+    until = breaker.blocked_until()
+    if until:
+        print(f"blocked until {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}) -- "
+              "not starting", file=sys.stderr)
+        return
+
     BOUT_CREATORS = (2, 4)     # profiles scrolled per bout
-    BOUT_FETCHES = (15, 30)    # reels fetched per bout
+    BOUT_FETCHES = (6, 10)     # reels viewed per bout: ~200/day over ~40-50 bouts
     BOUT_PAUSE = (30.0, 90.0)  # between bouts: the app gets closed for a bit
+    CAP = int(os.environ.get("DAILY_REEL_CAP", "200"))
     # Bouts alone still describe someone who never puts the phone down. Every
     # couple of hours, stop for about one -- overridable because how hard to
     # pace this is a judgement call that changes with how the account is
@@ -815,8 +936,13 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     if not handles:
         print(f"no creators in {from_file}", file=sys.stderr)
         return
-    plan, fresh = build_plan(conn, handles, None)
-    random.shuffle(plan)
+
+    def fresh_plan() -> list[tuple]:
+        plan, _ = build_plan(conn, handles, None)
+        random.shuffle(plan)
+        return plan
+
+    plan = fresh_plan()
     known = known_for_catchup(conn, path)
 
     # Anything collected on an earlier run but never fetched. Shuffled for
@@ -838,62 +964,93 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     # the drawn hour rather than up to a sitting past it.
     wake, bed = random.uniform(*pace.WAKE_RANGE), random.uniform(*pace.BED_RANGE)
     session_start, session_len = time.monotonic(), new_session()
+
+    def sleep_until_morning(seconds: float, why: str) -> None:
+        nonlocal plan, known, bed, session_start, session_len
+        print(f"--- {why} at {datetime.now():%H:%M}, up around "
+              f"{int(wake):02d}:{int(wake % 1 * 60):02d} ---", file=sys.stderr)
+        time.sleep(seconds)
+        bed = random.uniform(*pace.BED_RANGE)  # tonight's bedtime
+        session_start, session_len = time.monotonic(), new_session()
+        # A run can span days; without this the roster is visited once and
+        # every later day only drains the pool.
+        plan, known = fresh_plan(), known_for_catchup(conn, path)
+        print(f"--- new day: {len(plan)} creators to visit ---", file=sys.stderr)
+
     print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
-    while plan or pool:
-        if pace.night_length(datetime.now(), wake, bed):
-            wake = random.uniform(*pace.WAKE_RANGE)  # tomorrow's alarm
-            night = pace.night_length(datetime.now(), wake, bed)
-            print(f"--- bed at {datetime.now():%H:%M}, up around "
-                  f"{int(wake):02d}:{int(wake % 1 * 60):02d} ---", file=sys.stderr)
-            time.sleep(night)
-            bed = random.uniform(*pace.BED_RANGE)  # tonight's bedtime
-            session_start, session_len = time.monotonic(), new_session()
-        bout += 1
-        just_found: list[str] = []
-        group: list[tuple] = []
-        if plan:
-            k = random.randint(*BOUT_CREATORS)
-            group, plan = plan[:k], plan[k:]
-        print(f"\n--- bout {bout}: {len(group)} profile(s), "
-              f"{len(pool)} url(s) pooled ---", file=sys.stderr)
+    try:
+        while plan or pool:
+            now = datetime.now()
+            capped = breaker.reels_today(conn) >= CAP
+            if pace.night_length(now, wake, bed):
+                wake = random.uniform(*pace.WAKE_RANGE)  # tomorrow's alarm
+                sleep_until_morning(pace.night_length(now, wake, bed), "bed")
+                continue
+            if capped and not plan:
+                wake = random.uniform(*pace.WAKE_RANGE)
+                sleep_until_morning(pace.until_wake(now, wake),
+                                    f"reel cap ({CAP}) reached and roster done")
+                continue
+            bout += 1
+            just_found: list[str] = []
+            group: list[tuple] = []
+            if plan:
+                k = random.randint(*BOUT_CREATORS)
+                group, plan = plan[:k], plan[k:]
+            print(f"\n--- bout {bout}: {len(group)} profile(s), "
+                  f"{len(pool)} url(s) pooled"
+                  f"{', reel cap reached: profiles only' if capped else ''} ---",
+                  file=sys.stderr)
 
-        def flush(handle, urls, watermark, _found=just_found):
-            ts = now_iso()
-            if urls:
-                with urls_file.open("a") as fh:
-                    fh.write(f"# @{handle} — {len(urls)} reels collected {ts[:10]}\n")
-                    fh.write("".join(u + "\n" for u in urls))
-                _found.extend(urls)
-            db.record_creator_run(conn, handle, watermark, len(urls), ts)
-            print(f"@{handle}: {len(urls)} new", file=sys.stderr)
+            def flush(handle, urls, watermark, _found=just_found):
+                # Fires after each creator finishes, not once at the end of the
+                # whole run -- a multi-creator pass can take a long time, and
+                # without this, killing it (or a crash) mid-run loses every
+                # creator's results, not just the one in progress.
+                ts = now_iso()
+                if urls:
+                    with urls_file.open("a") as fh:
+                        fh.write(f"# @{handle} — {len(urls)} reels collected {ts[:10]}\n")
+                        fh.write("".join(u + "\n" for u in urls))
+                    _found.extend(urls)
+                db.record_creator_run(conn, handle, watermark, len(urls), ts)
+                print(f"@{handle}: {len(urls)} new", file=sys.stderr)
 
-        if group:
-            _, _, errors = collect.collect(group, browser, known, on_done=flush)
-            for handle, err in errors.items():
-                print(f"  failed: @{handle} — {err}", file=sys.stderr)
-            pool.extend(just_found)
+            if group:
+                _, _, errors = collect.collect(group, browser, known, on_done=flush)
+                for handle, err in errors.items():
+                    print(f"  failed: @{handle} — {err}", file=sys.stderr)
+                pool.extend(just_found)
 
-        chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
-        if chunk:
-            done, _ = fetch_urls(conn, chunk, browser)
-            fetched_total += done
-            taken = set(chunk)
-            pool = [u for u in pool if u not in taken]
+            if not capped:
+                chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
+                if chunk:
+                    done, _ = fetch_urls(conn, chunk)
+                    fetched_total += done
+                    taken = set(chunk)
+                    pool = [u for u in pool if u not in taken]
 
-        if not (plan or pool):
-            break
-        if time.monotonic() - session_start >= session_len:
-            # Deliberately not pace.jitter: its long-break multiplier would
-            # occasionally turn an hour off into most of a day.
-            rest = random.uniform(*BREAK) * 60
-            print(f"--- done for now, back in {rest / 60:.0f}m "
-                  f"({now_iso()[11:16]}) ---", file=sys.stderr)
-            time.sleep(rest)
-            session_start, session_len = time.monotonic(), new_session()
-        else:
-            nap = pace.jitter(*BOUT_PAUSE)
-            print(f"--- pausing {nap:.0f}s ---", file=sys.stderr)
-            time.sleep(nap)
+            if not (plan or pool):
+                break
+            if time.monotonic() - session_start >= session_len:
+                # Deliberately not pace.jitter: its long-break multiplier would
+                # occasionally turn an hour off into most of a day.
+                rest = random.uniform(*BREAK) * 60
+                print(f"--- done for now, back in {rest / 60:.0f}m "
+                      f"({now_iso()[11:16]}) ---", file=sys.stderr)
+                time.sleep(rest)
+                session_start, session_len = time.monotonic(), new_session()
+            else:
+                nap = pace.jitter(*BOUT_PAUSE)
+                print(f"--- pausing {nap:.0f}s ---", file=sys.stderr)
+                time.sleep(nap)
+    except collect.NotLoggedIn as e:
+        print(f"\nstopping: {e}", file=sys.stderr)
+    except breaker.Blocked as e:
+        until = breaker.trip(str(e))
+        print(f"\nBLOCKED by Instagram ({e}). Stopping now; no run will start "
+              f"before {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}).",
+              file=sys.stderr)
 
     print(f"\ndone: {bout} bouts, {fetched_total} reels fetched", file=sys.stderr)
     prune_batch_file(conn, path)
@@ -1558,13 +1715,16 @@ def main() -> None:
     p = sub.add_parser("url", help="process one reel end to end")
     p.add_argument("url")
     p.add_argument("--browser", default=default_browser,
-                   help="browser to read Instagram cookies from (default: %(default)s)")
+                   help="ignored: reels are fetched in the anonymous browser "
+                        "profile; kept so old commands still parse")
 
     p = sub.add_parser("batch", help="process a file of URLs, one per line")
     p.add_argument("file")
     p.add_argument("--force", action="store_true",
                    help="redo URLs already ingested with status ok")
-    p.add_argument("--browser", default=default_browser)
+    p.add_argument("--browser", default=default_browser,
+                   help="ignored: reels are fetched in the anonymous browser "
+                        "profile; kept so old commands still parse")
 
     p = sub.add_parser("reextract", help="re-run extraction over stored transcripts")
     p.add_argument("--post-id", type=int, help="re-extract a single post by id")
@@ -1627,6 +1787,12 @@ def main() -> None:
                    help="one <db path>:<frames dir> per run being compared")
     p.add_argument("--out", default="frames-sheet.html",
                    help="where to write the page (default frames-sheet.html)")
+
+    p = sub.add_parser("prune-urls",
+                       help="cap each creator's pending backlog at its newest N reels")
+    p.add_argument("file", nargs="?", default="urls.txt")
+    p.add_argument("--keep", type=int, default=50)
+    p.add_argument("--dry-run", action="store_true")
 
     p = sub.add_parser("prune",
                        help="delete transcribed reels' .wav files; with "
@@ -1701,6 +1867,10 @@ def main() -> None:
     p.add_argument("--no-push", action="store_true",
                    help="update creators.txt but don't commit or push")
 
+    sub.add_parser("login",
+                   help="sign in to Instagram once in the collect window; the "
+                        "session persists in .pw-profile/ so nothing is borrowed")
+
     p = sub.add_parser("collect",
                        help="scroll creators' reels tabs in a real browser and "
                             "print every reel URL (use: ingest collect handle "
@@ -1727,9 +1897,10 @@ def main() -> None:
     conn = db.connect()
     try:
         if args.cmd == "url":
-            process_url(conn, args.url, args.browser)
+            with reelpage.anon_page() as page:
+                process_url(conn, args.url, page)
         elif args.cmd == "batch":
-            cmd_batch(conn, args.file, args.browser, args.force)
+            cmd_batch(conn, args.file, args.force)
         elif args.cmd == "reextract":
             cmd_reextract(conn, args.post_id, args.failed, args.missing)
         elif args.cmd == "status":
@@ -1747,6 +1918,8 @@ def main() -> None:
             cmd_frames_sheet(conn, args.specs, args.out)
         elif args.cmd == "prune":
             cmd_prune(conn, args.dry_run, args.videos)
+        elif args.cmd == "prune-urls":
+            prune_urls(conn, args.file, args.keep, args.dry_run)
         elif args.cmd == "export":
             cmd_export(conn)
         elif args.cmd == "export-verdicts":
@@ -1765,6 +1938,8 @@ def main() -> None:
             cmd_add(conn, args.handles, not args.no_push)
         elif args.cmd == "run":
             cmd_run(conn, args.from_file, args.urls, args.browser)
+        elif args.cmd == "login":
+            sys.exit(0 if collect.login() else 1)
         elif args.cmd == "collect":
             cmd_collect(conn, args.handles, args.from_file, args.limit,
                         args.browser, args.deep)

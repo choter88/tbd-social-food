@@ -50,3 +50,12 @@ def night_length(now: datetime, wake: float, bed: float) -> float:
     if h >= bed:
         morning += timedelta(days=1)
     return (morning - now).total_seconds()
+
+
+def until_wake(now: datetime, wake: float) -> float:
+    """Seconds until the next `wake` o'clock -- tomorrow's if today's has
+    passed. For ending a day early (reel budget spent, roster done)."""
+    morning = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=wake)
+    if morning <= now:
+        morning += timedelta(days=1)
+    return (morning - now).total_seconds()

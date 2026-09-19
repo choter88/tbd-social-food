@@ -379,3 +379,11 @@ def frame_state(conn: sqlite3.Connection, post_id: int) -> dict:
         % ",".join("?" * len(items)), [i["id"] for i in items])}
     return {"has_post_frames": has,
             "missing_items": sum(1 for i in items if i["id"] not in done)}
+
+
+def exhaust(conn: sqlite3.Connection, shortcode: str) -> None:
+    """Give up on a reel now rather than after MAX_ATTEMPTS: an image post
+    will not grow a video by being asked again."""
+    conn.execute("UPDATE posts SET attempts = ? WHERE shortcode = ?",
+                 (MAX_ATTEMPTS, shortcode))
+    conn.commit()

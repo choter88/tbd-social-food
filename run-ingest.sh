@@ -51,11 +51,14 @@ export PYTHONUNBUFFERED=1
 caffeinate -dimsu -w $$ &
 echo "$(date '+%F %T') holding sleep off for the duration of this run"
 
-# launchd fires at the same second every night, and nothing else in this
+# launchd fires at the same second every morning, and nothing else in this
 # pipeline can hide that. Start somewhere in the following ~45 minutes
-# instead. Skipped when run by hand (stdin is a terminal): a person at the
-# keyboard is their own jitter.
-if [ ! -t 0 ]; then
+# instead. Keyed on SCHEDULED=1, which only the plist sets: the scheduled
+# run lives inside a Terminal.app window (for Full Disk Access), so "is
+# stdin a terminal" said yes for it too and the delay never once applied --
+# every run started at 06:30:00 exactly. A person at the keyboard is their
+# own jitter and gets none.
+if [ "${SCHEDULED:-0}" = "1" ]; then
   DELAY=$((RANDOM % 2700))
   echo "$(date '+%F %T') waiting ${DELAY}s before starting"
   sleep "$DELAY"
