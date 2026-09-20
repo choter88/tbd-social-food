@@ -6,6 +6,14 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
+# Everything lives in main() and the last line calls it. Bash executes a
+# script as it reads it, by byte offset, so editing this file while a run
+# is in progress (runs last all day) resumes the running copy somewhere
+# random in the new text -- that once re-launched `ingest run` from the
+# middle of a comment and left an orphan with no lock. A function is parsed
+# whole before any of it executes, so the running copy is unaffected.
+main() {
+
 # One at a time: two runs scrolling the same profiles and fetching the same
 # reels from one account is both wasted work and an obvious tell. mkdir is
 # atomic on macOS, so it is the lock. Exiting 0 keeps launchd from
@@ -168,3 +176,6 @@ else
 fi
 
 echo "=== $(date '+%F %T') done ==="
+}
+
+main "$@"
