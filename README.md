@@ -87,9 +87,8 @@ Two Playwright Chromium profiles, two jobs, both gitignored:
   account, so the heavy path has no account to flag.
 
 This is intended for your own IP and your own session. Reels are paced with
-`BATCH_SLEEP_MIN`–`BATCH_SLEEP_MAX` seconds between them and capped at
-`DAILY_REEL_CAP` (default 200) page loads per local day; profiles are bounded
-only by the working-day windows described under `ingest run`.
+`BATCH_SLEEP_MIN`–`BATCH_SLEEP_MAX` seconds between them; both profiles are
+bounded only by the working-day windows described under `ingest run`.
 
 A login wall or a checkpoint from either profile stops the run immediately
 and writes `.blocked-until` (now + `BLOCK_COOLOFF_HOURS`, default 12); no run
@@ -203,9 +202,7 @@ durable still commits as it goes -- URLs appended and the watermark recorded
 per creator, posts per reel -- so a killed run loses only the bout in
 flight. `collect` and `batch` remain available and unchanged for one-offs.
 
-Once `DAILY_REEL_CAP` reel pages have been loaded today, bouts carry on
-profile-only until the roster is done, then the run sleeps to the next
-morning. The creator plan is rebuilt every morning, so a run that spans days
+The creator plan is rebuilt every morning, so a run that spans days
 revisits the whole roster daily rather than draining the pool after day one.
 
 Bouts on their own still describe someone who never puts the phone down, so

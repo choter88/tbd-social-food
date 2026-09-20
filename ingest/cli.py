@@ -905,9 +905,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     sitting, repeated.
 
     Two browsers, two jobs: the logged-in profile scrolls grids, the
-    anonymous one views reels (see reelpage). Profiles are bounded only by
-    the working-day windows; reels also by DAILY_REEL_CAP, after which
-    bouts go on profile-only until the roster is done.
+    anonymous one views reels (see reelpage). Both are bounded only by the
+    working-day windows below -- sittings, breaks, and bedtime.
 
     Everything durable already survives interruption (URLs are appended and
     the watermark recorded per creator, posts commit per reel), so a killed
@@ -920,9 +919,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
         return
 
     BOUT_CREATORS = (2, 4)     # profiles scrolled per bout
-    BOUT_FETCHES = (6, 10)     # reels viewed per bout: ~200/day over ~40-50 bouts
+    BOUT_FETCHES = (6, 10)     # reels viewed per bout
     BOUT_PAUSE = (30.0, 90.0)  # between bouts: the app gets closed for a bit
-    CAP = int(os.environ.get("DAILY_REEL_CAP", "200"))
     # Bouts alone still describe someone who never puts the phone down. Every
     # couple of hours, stop for about one -- overridable because how hard to
     # pace this is a judgement call that changes with how the account is
@@ -981,15 +979,9 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     try:
         while plan or pool:
             now = datetime.now()
-            capped = breaker.reels_today(conn) >= CAP
             if pace.night_length(now, wake, bed):
                 wake = random.uniform(*pace.WAKE_RANGE)  # tomorrow's alarm
                 sleep_until_morning(pace.night_length(now, wake, bed), "bed")
-                continue
-            if capped and not plan:
-                wake = random.uniform(*pace.WAKE_RANGE)
-                sleep_until_morning(pace.until_wake(now, wake),
-                                    f"reel cap ({CAP}) reached and roster done")
                 continue
             bout += 1
             just_found: list[str] = []
@@ -998,9 +990,7 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
                 k = random.randint(*BOUT_CREATORS)
                 group, plan = plan[:k], plan[k:]
             print(f"\n--- bout {bout}: {len(group)} profile(s), "
-                  f"{len(pool)} url(s) pooled"
-                  f"{', reel cap reached: profiles only' if capped else ''} ---",
-                  file=sys.stderr)
+                  f"{len(pool)} url(s) pooled ---", file=sys.stderr)
 
             def flush(handle, urls, watermark, _found=just_found):
                 # Fires after each creator finishes, not once at the end of the
@@ -1022,13 +1012,12 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
                     print(f"  failed: @{handle} — {err}", file=sys.stderr)
                 pool.extend(just_found)
 
-            if not capped:
-                chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
-                if chunk:
-                    done, _ = fetch_urls(conn, chunk)
-                    fetched_total += done
-                    taken = set(chunk)
-                    pool = [u for u in pool if u not in taken]
+            chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
+            if chunk:
+                done, _ = fetch_urls(conn, chunk)
+                fetched_total += done
+                taken = set(chunk)
+                pool = [u for u in pool if u not in taken]
 
             if not (plan or pool):
                 break

@@ -55,7 +55,10 @@ signal stops the run at once. Daily reel volume is capped.
   `urls.pruned.txt`, not discarded.
 - **No daily profile cap.** Profiles are bounded only by sittings and
   bedtime (`pace.WAKE_RANGE`/`BED_RANGE`, `SESSION_*`, `BREAK_*`).
-- `DAILY_REEL_CAP` default **200**, on the anonymous profile.
+- ~~`DAILY_REEL_CAP` default **200**, on the anonymous profile.~~ Removed
+  2026-09-19 after the first live day hit it by 09:30: reels, like
+  profiles, are bounded only by the working-day windows. The breaker is
+  the backstop.
 
 ## Architecture
 
