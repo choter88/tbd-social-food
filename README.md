@@ -345,6 +345,38 @@ Things to know:
   a paraphrased quote drops its row, a stance above `mentioned` with no
   surviving evidence demotes to `mentioned`.
 
+## Creator discovery
+
+Finds ~30 trusted food reviewers per metro. Design and what "trusted"
+means: `docs/superpowers/specs/2026-09-20-creator-discovery-design.md`.
+
+```bash
+ingest discover austin        # find pages (press, Reddit, "honest"), read them in a
+                              # browser, extract handles, prefilter. No Instagram.
+ingest profiles austin        # bio, 30 captions, avatar per candidate. Instagram, paced,
+                              # person hours only, resumable -- run it in sittings.
+ingest score austin           # one Claude call per profile; writes review-austin.html
+open review-austin.html       # tick keepers; the page composes the next command
+ingest keep austin h1 h2 ...  # -> creators.txt (# austin section), media/avatars/<h>.jpg
+```
+
+Metros: `portland seattle austin miami new-orleans nyc boston chicago phoenix
+minneapolis nashville philadelphia dc`.
+
+`discover` opens a visible Chromium of its own (`.pw-reddit/`, no Instagram
+login) to read the pages the search found and to run Reddit's search --
+Reddit blocks crawlers and plain HTTP clients, but serves a real browser.
+Reddit is the angle that matters most: it is where locals name the
+accounts they trust and the ones that "lost all credibility".
+
+Not measured: whether a creator ever posts a negative take. Thirty
+captions cannot show that; stance rows accumulate once they are ingested.
+
+Knobs (env): `DISCOVER_MODEL` (default claude-opus-5), `MIN_FOLLOWERS`
+(3000), `PROFILE_POSTS` (30), `PROFILE_PAUSE_MIN/MAX` (20/40 s between
+profiles). `ingest profiles` needs the same Full Disk Access terminal as
+`collect`.
+
 ## Geocoding and contacts
 
 `ingest geocode` turns extracted restaurant names into coordinates; `ingest
