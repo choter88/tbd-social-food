@@ -80,9 +80,18 @@ def connect() -> sqlite3.Connection:
         conn.execute("ALTER TABLE posts ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         conn.executescript(SCHEMA.read_text())
     elif version == 11:
-        # v12 adds posts.segments plus the two frames tables. Additive, and
-        # CREATE TABLE IF NOT EXISTS will not add a column to posts.
+        # v12 adds posts.segments plus the two frames tables; v13 adds the
+        # candidates table plus two creators columns. Additive, and CREATE
+        # TABLE IF NOT EXISTS will not add a column to an existing table.
         conn.execute("ALTER TABLE posts ADD COLUMN segments TEXT")
+        conn.execute("ALTER TABLE creators ADD COLUMN city TEXT")
+        conn.execute("ALTER TABLE creators ADD COLUMN avatar_path TEXT")
+        conn.executescript(SCHEMA.read_text())
+    elif version == 12:
+        # v13: candidates table (CREATE TABLE IF NOT EXISTS covers it) plus
+        # creators.city and creators.avatar_path.
+        conn.execute("ALTER TABLE creators ADD COLUMN city TEXT")
+        conn.execute("ALTER TABLE creators ADD COLUMN avatar_path TEXT")
         conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
@@ -387,3 +396,63 @@ def exhaust(conn: sqlite3.Connection, shortcode: str) -> None:
     conn.execute("UPDATE posts SET attempts = ? WHERE shortcode = ?",
                  (MAX_ATTEMPTS, shortcode))
     conn.commit()
+
+# --- creator discovery -------------------------------------------------------
+
+CANDIDATE_FIELDS = ("status", "reason", "prefilter", "profile", "avatar_path",
+                    "followers", "scores", "disclosure_rate", "updated_at")
+
+
+def upsert_candidate(conn: sqlite3.Connection, handle: str, city: str,
+                     source: dict, at: str) -> None:
+    """Record that a search surfaced `handle` for `city`.
+
+    A handle named by several pages merges into one row: sources are keyed
+    by URL, endorsements are recounted from them (+1 recommended, -1
+    called_out). A rerun never resets `status` -- a candidate already
+    dropped or fetched stays that way and just gains a source.
+    """
+    row = conn.execute("SELECT sources FROM candidates WHERE handle = ? AND city = ?",
+                       (handle, city)).fetchone()
+    sources = json.loads(row["sources"]) if row else []
+    if source["url"] not in {s["url"] for s in sources}:
+        sources.append({k: source.get(k) for k in ("url", "quote", "polarity", "angle")})
+    endorsements = sum(1 if s["polarity"] == "recommended" else -1 for s in sources)
+    conn.execute(
+        """INSERT INTO candidates (handle, city, sources, endorsements, status, updated_at)
+           VALUES (?, ?, ?, ?, 'found', ?)
+           ON CONFLICT(handle, city) DO UPDATE SET
+             sources = excluded.sources,
+             endorsements = excluded.endorsements,
+             updated_at = excluded.updated_at""",
+        (handle, city, json.dumps(sources, ensure_ascii=False), endorsements, at))
+
+
+def candidates(conn: sqlite3.Connection, city: str, *statuses: str) -> list[sqlite3.Row]:
+    """Candidates for one metro in any of `statuses`, best-endorsed first."""
+    marks = ",".join("?" * len(statuses))
+    return conn.execute(
+        f"SELECT * FROM candidates WHERE city = ? AND status IN ({marks}) "
+        "ORDER BY endorsements DESC, handle", (city, *statuses)).fetchall()
+
+
+def set_candidate(conn: sqlite3.Connection, handle: str, city: str, **fields) -> None:
+    """Update stage results on one candidate row. Caller commits."""
+    bad = set(fields) - set(CANDIDATE_FIELDS)
+    if bad:
+        raise ValueError(f"unknown candidate fields: {sorted(bad)}")
+    sets = ", ".join(f"{k} = ?" for k in fields)
+    conn.execute(f"UPDATE candidates SET {sets} WHERE handle = ? AND city = ?",
+                 (*fields.values(), handle, city))
+
+
+def mark_creator_kept(conn: sqlite3.Connection, handle: str, city: str,
+                      avatar_path: str | None, at: str) -> None:
+    """Give a kept candidate its creators row (or update the existing one)
+    with the metro and avatar. Collection state is untouched: a creator we
+    already harvest just learns which city it was picked for."""
+    conn.execute(
+        """INSERT INTO creators (handle, first_seen_at, last_run_found, total_found)
+           VALUES (?, ?, 0, 0) ON CONFLICT(handle) DO NOTHING""", (handle, at))
+    conn.execute("UPDATE creators SET city = ?, avatar_path = ? WHERE handle = ?",
+                 (city, avatar_path, handle))

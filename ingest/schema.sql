@@ -50,7 +50,12 @@
 --     1 fps strip beside it: the transcript with timestamps (segments), the
 --     frame that best shows each dish (dish_frames), and one hero food frame
 --     and one venue frame per reel (post_frames). Additive.
-PRAGMA user_version = 12;
+-- v13: added candidates — creator discovery: every handle a web search
+--     surfaced for a metro, and what each later stage learned about it
+--     (prefilter verdict, profile, avatar, scores, keep/drop). Also
+--     creators.city and creators.avatar_path, filled when a candidate is
+--     kept. Additive (CREATE TABLE + ALTER TABLE).
+PRAGMA user_version = 13;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -146,7 +151,9 @@ CREATE TABLE IF NOT EXISTS creators (
     last_run_at      TEXT,
     latest_shortcode TEXT,     -- newest reel seen on the last run: the watermark
     last_run_found   INTEGER,  -- new URLs that run produced
-    total_found      INTEGER   -- new URLs across all runs
+    total_found      INTEGER,  -- new URLs across all runs
+    city             TEXT,     -- metro slug this creator was discovered for (v13)
+    avatar_path      TEXT      -- media/avatars/<handle>.jpg, if downloaded (v13)
 );
 
 -- One row per real-world restaurant, keyed by a normalized name+city, so the
@@ -207,4 +214,32 @@ CREATE TABLE IF NOT EXISTS post_frames (
     venue_conf  REAL,
     model       TEXT,
     created_at  TEXT NOT NULL
+);
+
+-- One row per (handle, metro) that creator discovery surfaced. A handle can
+-- be a candidate for two metros (a Boston reviewer that a NYC listicle
+-- named); the two rows are judged separately. `status` is the stage the
+-- row has reached:
+--   found        surfaced by search; passed (or not yet run through) prefilter
+--   dropped      prefilter said not a person / not a reviewer / wrong city
+--   fetched      profile + avatar on disk
+--   fetch_failed profile page did not load (private, deleted, typo)
+--   rejected     scored and failed a hard filter (see reason)
+--   ranked       scored and eligible; waiting for a human keep/drop
+--   kept         chosen on the review sheet; also in creators.txt
+CREATE TABLE IF NOT EXISTS candidates (
+    handle          TEXT NOT NULL,
+    city            TEXT NOT NULL,   -- metro slug: austin, nyc, dc, ...
+    sources         TEXT NOT NULL,   -- JSON list of {url, quote, polarity, angle}
+    endorsements    INTEGER NOT NULL DEFAULT 0,  -- recommended minus called_out
+    status          TEXT NOT NULL,
+    reason          TEXT,            -- why dropped / rejected / fetch_failed
+    prefilter       TEXT,            -- JSON verdict from stage 2
+    profile         TEXT,            -- JSON from stage 3: bio, followers, posts
+    avatar_path     TEXT,
+    followers       INTEGER,
+    scores          TEXT,            -- JSON summary from stage 4
+    disclosure_rate REAL,            -- disclosed / hosted, NULL when no hosted posts
+    updated_at      TEXT,
+    PRIMARY KEY (handle, city)
 );
