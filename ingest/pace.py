@@ -42,12 +42,17 @@ BED_RANGE = (17.75, 18.5)
 
 def night_length(now: datetime, wake: float, bed: float) -> float:
     """Seconds to sleep until `wake` o'clock if `now` is outside [wake, bed);
-    0 during the day. Pure so it can be checked without waiting a night."""
-    h = now.hour + now.minute / 60 + now.second / 3600
-    if wake <= h < bed:
+    0 during the day. Pure so it can be checked without waiting a night.
+
+    Compared as datetimes, not fractional hours: the hours version dropped
+    microseconds, so a sleep that ended in the same second as the drawn
+    wake time read as still-night and logged a zero-length "bed"."""
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    morning = midnight + timedelta(hours=wake)
+    bedtime = midnight + timedelta(hours=bed)
+    if morning <= now < bedtime:
         return 0.0
-    morning = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(hours=wake)
-    if h >= bed:
+    if now >= bedtime:
         morning += timedelta(days=1)
     return (morning - now).total_seconds()
 

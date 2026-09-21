@@ -17,6 +17,11 @@ def test_night_length() -> None:
     assert night_length(day(18), wake, bed) == 13 * 3600  # bedtime: until 7 tomorrow
     assert night_length(day(23, 30), wake, bed) == 7.5 * 3600
     assert night_length(day(6, 50), 6.75, 18.5) == 0      # fractional hours work
+    # waking in the same second as the drawn wake time is morning, not night
+    wake = 7 + 16 / 60 + 0.4 / 3600                       # 07:16:00.4
+    woke = datetime(2026, 9, 21, 7, 16, 0, 400000)
+    assert night_length(woke, wake, 18.0) == 0
+    assert night_length(woke, wake + 1 / 3600, 18.0) == 1.0   # one second early: 1s
 
 
 def test_until_wake() -> None:
