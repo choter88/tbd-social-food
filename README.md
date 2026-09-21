@@ -452,7 +452,18 @@ ingest collect somenewhandle >> urls.txt && ingest batch urls.txt
 
 ```bash
 cp com.reelingest.daily.plist ~/Library/LaunchAgents/
-launchctl load ~/Library/LaunchAgents/com.reelingest.daily.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelingest.daily.plist
+```
+
+Use `bootstrap`/`bootout`, not the older `load`/`unload`: reinstalling with
+`unload` then `load` left the job registered but its 06:30 trigger never
+fired again (a whole day lost, 2026-09-20). To reinstall after editing the
+plist:
+
+```bash
+launchctl bootout gui/$(id -u)/com.reelingest.daily
+cp com.reelingest.daily.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelingest.daily.plist
 ```
 
 Fires daily at 06:30, logging to `scheduled.log`; the run then holds until
@@ -466,7 +477,7 @@ run immediately to check it works:
 launchctl start com.reelingest.daily && tail -f scheduled.log
 ```
 
-To stop it: `launchctl unload ~/Library/LaunchAgents/com.reelingest.daily.plist`.
+To stop it: `launchctl bootout gui/$(id -u)/com.reelingest.daily`.
 
 Two requirements worth knowing. It is a LaunchAgent rather than a Daemon
 because `ingest collect` drives a visible browser, which needs the logged-in
