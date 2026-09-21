@@ -865,19 +865,21 @@ def cmd_keep(conn, city: str, handles: list[str], push: bool) -> None:
     unknown = [h for h in handles if h not in ok]
     if unknown:
         raise SystemExit(f"not ranked for {city}: {', '.join(unknown)}")
-    ts = now_iso()
-    for h in handles:
-        db.set_candidate(conn, h, city, status="kept", updated_at=ts)
-        db.mark_creator_kept(conn, h, city, ok[h]["avatar_path"], ts)
-    conn.commit()
-
     path = Path("creators.txt")
     listed = {l.strip().lstrip("@").lower() for l in path.read_text().splitlines()
               if l.strip() and not l.strip().startswith("#")} if path.exists() else set()
     if any(h not in listed for h in handles):
         with path.open("a") as f:
             f.write(f"# {city}\n")
+    # Before the creators rows exist: cmd_add reads them to say whether a
+    # handle is brand new or already harvested.
     cmd_add(conn, handles, push)
+
+    ts = now_iso()
+    for h in handles:
+        db.set_candidate(conn, h, city, status="kept", updated_at=ts)
+        db.mark_creator_kept(conn, h, city, ok[h]["avatar_path"], ts)
+    conn.commit()
     print(f"[{city}] {len(handles)} kept; {sum(1 for h in handles if not ok[h]['avatar_path'])} "
           "without an avatar")
 
