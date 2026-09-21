@@ -18,8 +18,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import (breaker, collect, contacts, db, extract, fetch, frames, geocode,
-               pace, reelpage, transcribe)
+from . import (breaker, collect, contacts, db, discover, extract, fetch, frames,
+               geocode, pace, profiles, reelpage, score, sheet, transcribe)
 
 
 def now_iso() -> str:
@@ -750,6 +750,136 @@ def cmd_add(conn, handles: list[str], push: bool) -> None:
                   "so the collecting machine sees it.", file=sys.stderr)
             return
     print(f"pushed — the next scheduled run will pick up {len(added)} new creator(s)")
+
+
+def cmd_discover(conn, city: str, angles: list[str]) -> None:
+    """Stage 1+2 of creator discovery for one metro. No Instagram traffic.
+
+    Reruns are additive: a candidate found again gains a source and keeps
+    its status; only never-prefiltered rows are prefiltered.
+    """
+    name = discover.city_name(city)
+    for angle in angles:
+        if angle not in discover.ANGLES:
+            raise SystemExit(f"unknown angle {angle!r} -- one of: "
+                             f"{', '.join(discover.ANGLES)}")
+    for angle in angles:
+        print(f"[{city}] searching: {angle}", file=sys.stderr)
+        findings = discover.parse(discover.search(city, angle))
+        ts = now_iso()
+        for f in findings:
+            db.upsert_candidate(conn, f["handle"], city, {**f, "angle": angle}, ts)
+        conn.commit()
+        print(f"[{city}] {angle}: {len(findings)} findings, "
+              f"{len({f['handle'] for f in findings})} handles", file=sys.stderr)
+
+    rows = [dict(r) for r in db.candidates(conn, city, "found") if r["prefilter"] is None]
+    print(f"[{city}] prefiltering {len(rows)} candidates", file=sys.stderr)
+    for v in discover.prefilter(rows, name):
+        ok = discover.passes(v)
+        db.set_candidate(conn, v["handle"], city,
+                         status="found" if ok else "dropped",
+                         reason=None if ok else v["reason"],
+                         prefilter=json.dumps(v), updated_at=now_iso())
+    conn.commit()
+    kept = len(db.candidates(conn, city, "found"))
+    dropped = len(db.candidates(conn, city, "dropped"))
+    print(f"[{city}] {kept} candidates pass prefilter ({dropped} dropped) "
+          f"-> next: ingest profiles {city}")
+
+
+def cmd_profiles(conn, city: str, browser: str | None, limit: int | None,
+                 retry: bool) -> None:
+    """Stage 3 of creator discovery: profile page + avatar per candidate.
+
+    Best-endorsed first, so a sitting that ends early has fetched the ones
+    most likely to be kept. Resumable: only `found` rows (plus fetch_failed
+    with --retry) are visited.
+    """
+    discover.city_name(city)
+    statuses = ("found", "fetch_failed") if retry else ("found",)
+    handles = [r["handle"] for r in db.candidates(conn, city, *statuses)]
+    if limit:
+        handles = handles[:limit]
+    if not handles:
+        print(f"[{city}] nothing to fetch -> next: ingest score {city}")
+        return
+    print(f"[{city}] fetching {len(handles)} profiles", file=sys.stderr)
+
+    def done(handle, profile, avatar, error):
+        if error:
+            db.set_candidate(conn, handle, city, status="fetch_failed",
+                             reason=error, updated_at=now_iso())
+        else:
+            db.set_candidate(conn, handle, city, status="fetched", reason=None,
+                             profile=json.dumps(profile, ensure_ascii=False),
+                             avatar_path=str(avatar) if avatar else None,
+                             followers=profile.get("followers"), updated_at=now_iso())
+        conn.commit()
+
+    profiles.fetch_all(handles, browser, done)
+    left = len(db.candidates(conn, city, "found"))
+    print(f"[{city}] {len(db.candidates(conn, city, 'fetched'))} fetched, "
+          f"{left} still to fetch" + ("" if left else f" -> next: ingest score {city}"))
+
+
+def cmd_score(conn, city: str) -> None:
+    """Stage 4+5 of creator discovery: score every fetched profile, apply the
+    hard filters, rank, write the review sheet. Scores only what has not
+    been scored; to rescore, set the rows back to 'fetched'."""
+    name = discover.city_name(city)
+    rows = db.candidates(conn, city, "fetched")
+    print(f"[{city}] scoring {len(rows)} profiles", file=sys.stderr)
+    for r in rows:
+        profile = json.loads(r["profile"])
+        try:
+            verdict = score.score_profile(profile, name)
+        except Exception as e:
+            print(f"@{r['handle']}: score failed -- {e}", file=sys.stderr)
+            continue
+        s = score.summarize(profile, verdict)
+        why = score.reject_reason(s, r["followers"])
+        db.set_candidate(conn, r["handle"], city,
+                         status="rejected" if why else "ranked", reason=why,
+                         scores=json.dumps(s),
+                         disclosure_rate=s["disclosure_rate"], updated_at=now_iso())
+        conn.commit()
+        print(f"@{r['handle']}: {why or 'ranked'} "
+              f"(hosted {s['hosted']}, disclosed {s['disclosed']})", file=sys.stderr)
+    ranked = [dict(r) for r in db.candidates(conn, city, "ranked", "kept")]
+    rejected = [dict(r) for r in db.candidates(conn, city, "rejected")]
+    out = Path(f"review-{city}.html")
+    out.write_text(sheet.render(city, name, ranked, rejected))
+    print(f"[{city}] {len(ranked)} ranked, {len(rejected)} rejected -> open {out}, "
+          f"tick keepers, then run the `ingest keep` command it composes")
+
+
+def cmd_keep(conn, city: str, handles: list[str], push: bool) -> None:
+    """The review sheet's output: mark candidates kept, give them a creators
+    row with city and avatar, and add them to creators.txt under a # <city>
+    line. Only ranked (or already kept) candidates are accepted -- keeping a
+    rejected one is done by hand, on purpose, with `sqlite3`."""
+    discover.city_name(city)
+    handles = [h.strip().lstrip("@").lower() for h in handles if h.strip()]
+    ok = {r["handle"]: r for r in db.candidates(conn, city, "ranked", "kept")}
+    unknown = [h for h in handles if h not in ok]
+    if unknown:
+        raise SystemExit(f"not ranked for {city}: {', '.join(unknown)}")
+    ts = now_iso()
+    for h in handles:
+        db.set_candidate(conn, h, city, status="kept", updated_at=ts)
+        db.mark_creator_kept(conn, h, city, ok[h]["avatar_path"], ts)
+    conn.commit()
+
+    path = Path("creators.txt")
+    listed = {l.strip().lstrip("@").lower() for l in path.read_text().splitlines()
+              if l.strip() and not l.strip().startswith("#")} if path.exists() else set()
+    if any(h not in listed for h in handles):
+        with path.open("a") as f:
+            f.write(f"# {city}\n")
+    cmd_add(conn, handles, push)
+    print(f"[{city}] {len(handles)} kept; {sum(1 for h in handles if not ok[h]['avatar_path'])} "
+          "without an avatar")
 
 
 def build_plan(conn, handles: list[str], limit: int | None,
@@ -1882,6 +2012,38 @@ def main() -> None:
                         "creator to the limit -- for backfilling reels older "
                         "than the first pass reached")
 
+    p = sub.add_parser("discover",
+                       help="creator discovery stage 1+2: web-search a metro for "
+                            "food reviewers and prefilter (no Instagram traffic)")
+    p.add_argument("city", help=f"metro slug: {', '.join(discover.CITIES)}")
+    p.add_argument("--angles", default="press,reddit,trust",
+                   help="comma-separated search angles (default: %(default)s)")
+
+    p = sub.add_parser("profiles",
+                       help="creator discovery stage 3: load each candidate's "
+                            "profile in a real browser, save bio/posts/avatar "
+                            "(paced; person hours only)")
+    p.add_argument("city")
+    p.add_argument("--limit", type=int, help="stop after N profiles this sitting")
+    p.add_argument("--browser", default=default_browser,
+                   help="borrow the Instagram login from this browser's cookies "
+                        "(default: %(default)s)")
+    p.add_argument("--retry", action="store_true",
+                   help="also revisit candidates whose profile failed to load")
+
+    p = sub.add_parser("score",
+                       help="creator discovery stage 4+5: score fetched profiles, "
+                            "rank, and write the review sheet review-<city>.html")
+    p.add_argument("city")
+
+    p = sub.add_parser("keep",
+                       help="creator discovery stage 5: keep the ticked candidates "
+                            "(the review sheet composes this command)")
+    p.add_argument("city")
+    p.add_argument("handles", nargs="+")
+    p.add_argument("--no-push", action="store_true",
+                   help="update creators.txt but don't commit or push")
+
     args = parser.parse_args()
     conn = db.connect()
     try:
@@ -1932,5 +2094,13 @@ def main() -> None:
         elif args.cmd == "collect":
             cmd_collect(conn, args.handles, args.from_file, args.limit,
                         args.browser, args.deep)
+        elif args.cmd == "discover":
+            cmd_discover(conn, args.city, args.angles.split(","))
+        elif args.cmd == "profiles":
+            cmd_profiles(conn, args.city, args.browser, args.limit, args.retry)
+        elif args.cmd == "score":
+            cmd_score(conn, args.city)
+        elif args.cmd == "keep":
+            cmd_keep(conn, args.city, args.handles, not args.no_push)
     finally:
         conn.close()

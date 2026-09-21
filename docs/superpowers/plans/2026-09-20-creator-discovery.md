@@ -4,6 +4,8 @@
 
 **Goal:** Four `ingest` subcommands that take a metro from web search to a hand-reviewed list of ~30 trusted Instagram food reviewers, with each kept creator's avatar saved as `media/avatars/{handle}.jpg`.
 
+> **Amended during execution (2026-09-20):** Task 3's search design changed after the first live run. The model now only returns page URLs (`find_pages`); a visible Chromium reads each page and takes its instagram.com links plus text (`read_pages`); Reddit pages are found through Reddit's own search in that browser (`reddit_pages`) because Reddit blocks both Anthropic's crawler and plain HTTP clients. `ingest/discover.py` on disk is the reference; the Task 3 code below is the original.
+
 **Architecture:** A `candidates` table carries every handle through five statuses (`found` -> `fetched` -> `ranked`/`rejected` -> `kept`). `ingest discover` (web search + prefilter, no Instagram) and `ingest score` (per-creator Claude call, ranking, review sheet) are pure API work. `ingest profiles` is the only step that touches Instagram and reuses the cookie-borrowing Playwright session from `ingest collect`. `ingest keep` is the human gate's output: it marks candidates kept, records city + avatar on `creators`, and appends to `creators.txt` via the existing `cmd_add`.
 
 **Tech Stack:** Python 3.12, sqlite3, `anthropic` (server-side web search + structured outputs), `playwright` (already a dependency), stdlib. No new dependencies.
@@ -795,7 +797,7 @@ def test_post_record() -> None:
     user, posts = {}, {}
     walk(NEW_SHAPE, user, posts)
     p = post_record("AAA", posts["AAA"])
-    assert p == {"code": "AAA", "date": "2026-09-20", "caption": "Best tacos #ad",
+    assert p == {"code": "AAA", "date": "2025-09-20", "caption": "Best tacos #ad",
                  "paid_partnership": True, "coauthors": ["tacoplace"]}
     user, posts = {}, {}
     walk(OLD_SHAPE, user, posts)

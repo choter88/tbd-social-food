@@ -45,19 +45,30 @@ each has enough posts to say something.
 
 ### 1. Discover (no Instagram traffic)
 
-Per city, three calls to the Claude API with the server-side web search
-and web fetch tools, each capped at about ten searches:
+Per city, three angles, each a different kind of source:
 
-- local press and listicles ("best {city} food instagram", Eater,
-  Infatuation, local papers)
-- Reddit, scoped to reddit.com ("{city} food instagram honest",
-  r/{city} recommendation threads)
-- an explicit trust angle ("{city} food reviewer not sponsored",
-  "honest", "trusted")
+- **press**: local press and listicles. A bounded web-search call (Claude
+  API server-side search, ~12 searches) returns page URLs only.
+- **trust**: pages arguing about which accounts are honest or sponsored.
+  Same mechanism.
+- **reddit**: Reddit threads. Reddit blocks Anthropic's crawler, so its
+  threads never appear in the search tool's results; the browser runs
+  Reddit's own search instead (four sitewide queries plus one in the
+  metro's subreddit).
 
-Each call returns JSON: handle, source URL, a short verbatim quote, and
-polarity (recommended / called out). Union into a `candidates` table.
-Expect 60-120 handles per city.
+The model never reads the pages. A visible Chromium (its own profile, no
+Instagram cookies) loads up to 20 pages per angle and takes the text plus
+every instagram.com/<handle> link on the page. Listicles usually carry
+the handle only inside an embed link, so the links are the reliable
+source; the text is for quotes. One structured-output call then turns
+the notes into findings: handle, source URL, verbatim quote, polarity
+(recommended / called out). Union into a `candidates` table. Expect
+60-120 handles per city.
+
+Amended 2026-09-20 after the first live run: the original design had the
+model search and read pages itself. It burned its budget verifying and
+returned one handle for Austin's press angle, because it would not
+guess at handles the fetched text did not show.
 
 ### 2. Prefilter (no Instagram traffic)
 
@@ -144,6 +155,8 @@ honesty review.
 - **Thin cities.** Sheet shows the cliff; padding is Peter's call.
 - **Search nondeterminism.** Three angles unioned per city; a rerun
   adds candidates, never removes them.
+- **Reddit lazy-loads comments.** Each thread is scrolled four times;
+  deeper comments behind "load more" buttons are not read.
 
 ## Out of scope
 

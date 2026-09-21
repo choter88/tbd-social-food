@@ -4,6 +4,7 @@ cookies*
 *.cookies
 .pw-profile/
 .pw-anon/
+.pw-reddit/
 .blocked-until
 
 # local data (re-derivable or personal)
@@ -39,6 +40,7 @@ urls.pruned.txt
 # but none of it is source.
 test_runs/
 frames-sheet.html
+review-*.html
 
 # eval run frame caches (binary, rebuilt from media/)
 .claude/hillclimb/*/frames/
