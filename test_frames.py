@@ -22,7 +22,7 @@ def test_schema() -> None:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"dish_frames", "post_frames"} <= tables, tables
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         conn.close()
 
         # a v11 file migrates additively and keeps its rows
@@ -41,7 +41,7 @@ def test_schema() -> None:
         assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 1
         cols = {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
         assert "segments" in cols, cols
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
         conn.close()
 
 
