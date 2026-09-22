@@ -36,6 +36,11 @@ SELECT p.reviewer_handle,
 """
 
 
+def _add_column(conn: sqlite3.Connection, table: str, col: str, decl: str) -> None:
+    if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
+
 def connect() -> sqlite3.Connection:
     conn = sqlite3.connect(os.environ.get("REELS_DB", "reels.db"))
     conn.row_factory = sqlite3.Row
@@ -79,20 +84,20 @@ def connect() -> sqlite3.Connection:
         # will not add a column to a table that already exists.
         conn.execute("ALTER TABLE posts ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
         conn.executescript(SCHEMA.read_text())
-    elif version == 11:
+    elif version in (11, 12):
         # v12 adds posts.segments plus the two frames tables; v13 adds the
         # candidates table plus two creators columns. Additive, and CREATE
         # TABLE IF NOT EXISTS will not add a column to an existing table.
-        conn.execute("ALTER TABLE posts ADD COLUMN segments TEXT")
-        conn.execute("ALTER TABLE creators ADD COLUMN city TEXT")
-        conn.execute("ALTER TABLE creators ADD COLUMN avatar_path TEXT")
+        # Column adds are idempotent: ALTER TABLE is not part of the version
+        # stamp's transaction, so a run killed between them must be able to
+        # start again without hitting "duplicate column".
+        if version == 11:
+            _add_column(conn, "posts", "segments", "TEXT")
+        # A real v11/v12 file has creators (v9); the schema script creates
+        # it, columns included, if a stripped-down one does not.
         conn.executescript(SCHEMA.read_text())
-    elif version == 12:
-        # v13: candidates table (CREATE TABLE IF NOT EXISTS covers it) plus
-        # creators.city and creators.avatar_path.
-        conn.execute("ALTER TABLE creators ADD COLUMN city TEXT")
-        conn.execute("ALTER TABLE creators ADD COLUMN avatar_path TEXT")
-        conn.executescript(SCHEMA.read_text())
+        _add_column(conn, "creators", "city", "TEXT")
+        _add_column(conn, "creators", "avatar_path", "TEXT")
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
