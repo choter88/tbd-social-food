@@ -42,11 +42,16 @@ echo $$ > "$LOCK/pid"
 date '+%F %T' > "$LOCK/started"
 trap 'rm -rf "$LOCK"' EXIT
 
-# Nobody is waiting on a scheduled run, so pace it far more politely than an
-# interactive one. python-dotenv does not override real env vars, so these
-# win over .env. Override by exporting before calling this script.
-export BATCH_SLEEP_MIN="${BATCH_SLEEP_MIN:-8}"
-export BATCH_SLEEP_MAX="${BATCH_SLEEP_MAX:-12}"
+# Reel pages are viewed logged out (see ingest/reelpage.py): a block there
+# costs a cool-off, not the account, so the sleep between reels is the
+# interactive default rather than the politer 8-12s it was while the
+# account did the fetching. Each reel already carries a 3-8s dwell on the
+# page plus its own transcription time, so Instagram sees a page view every
+# ~30s either way. Profile scrolls still use the account and keep their
+# wider pause. python-dotenv does not override real env vars, so these win
+# over .env. Override by exporting before calling this script.
+export BATCH_SLEEP_MIN="${BATCH_SLEEP_MIN:-3}"
+export BATCH_SLEEP_MAX="${BATCH_SLEEP_MAX:-5}"
 export COLLECT_PAUSE_MIN="${COLLECT_PAUSE_MIN:-8}"
 export COLLECT_PAUSE_MAX="${COLLECT_PAUSE_MAX:-12}"
 export PYTHONUNBUFFERED=1
