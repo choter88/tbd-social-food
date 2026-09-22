@@ -817,7 +817,19 @@ def cmd_profiles(conn, city: str, browser: str | None, limit: int | None,
                              followers=profile.get("followers"), updated_at=now_iso())
         conn.commit()
 
-    profiles.fetch_all(handles, browser, done)
+    until = breaker.blocked_until()
+    if until:
+        print(f"blocked until {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}) -- "
+              "not starting", file=sys.stderr)
+        return
+    try:
+        profiles.fetch_all(handles, browser, done)
+    except collect.NotLoggedIn as e:
+        print(f"stopping: {e}", file=sys.stderr)
+    except breaker.Blocked as e:
+        until = breaker.trip(str(e))
+        print(f"BLOCKED by Instagram ({e}). Stopping; no run will start before "
+              f"{until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}).", file=sys.stderr)
     left = len(db.candidates(conn, city, "found"))
     print(f"[{city}] {len(db.candidates(conn, city, 'fetched'))} fetched, "
           f"{left} still to fetch" + ("" if left else f" -> next: ingest score {city}"))

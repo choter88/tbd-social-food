@@ -13,8 +13,9 @@ fields before (shortcode -> code, taken_at_timestamp -> taken_at) and will
 again; matching on "a dict with a caption and a code" survives that.
 
 This is the only discovery stage that talks to Instagram. It is paced,
-resumable per handle, runs only in person hours, and stops on the first
-security checkpoint.
+resumable per handle, runs only in person hours, and on a login wall or
+checkpoint raises breaker.Blocked like collect does, so the same cool-off
+file keeps the nightly run from starting into the same block.
 """
 
 import os
@@ -24,6 +25,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import collect, pace
+from .breaker import Blocked
 
 AVATARS = Path("media/avatars")
 POSTS_WANTED = int(os.environ.get("PROFILE_POSTS", "30"))
@@ -32,10 +34,6 @@ IDLE_ROUNDS = 6
 # it crosses the end. Fixed rather than drawn like cmd_run's -- this is run
 # by hand, in sittings, and a person can read a clock.
 WAKE, BED = 7.0, 18.0
-
-
-class Checkpoint(RuntimeError):
-    """Instagram interrupted with a security checkpoint. The run must stop."""
 
 
 def walk(obj, user: dict, posts: dict) -> None:
@@ -120,8 +118,10 @@ def fetch_profile(page, handle: str, wait: int) -> dict:
         try:
             page.wait_for_selector(collect.POST_LINKS, timeout=wait * 1000)
         except Exception:
-            why = collect.diagnose(page)
-            raise (Checkpoint if "checkpoint" in why else RuntimeError)(why) from None
+            outcome, why = collect.diagnose(page)
+            if outcome in ("challenge", "login_wall"):
+                raise Blocked(why, "account") from None
+            raise RuntimeError(why) from None
         drain()
         box = page.viewport_size or {"width": 1280, "height": 720}
         page.mouse.move(box["width"] / 2, box["height"] / 2)
@@ -170,8 +170,14 @@ def in_person_hours() -> bool:
 
 def fetch_all(handles: list[str], browser: str | None, on_done) -> None:
     """One browser session for every handle; `on_done` fires after each so a
-    killed run keeps what it fetched. Stops -- does not skip -- on a
-    checkpoint or on leaving person hours."""
+    killed run keeps what it fetched. Stops -- does not skip -- on leaving
+    person hours. A login wall or checkpoint is recorded on that handle and
+    re-raised as Blocked for the caller to trip the breaker.
+
+    Session rules are collect's: borrow Safari's cookies only into an empty
+    profile (re-injecting them over a live session rotates the device
+    identity Instagram watches), and never scroll logged out.
+    """
     from playwright.sync_api import sync_playwright  # lazy: heavy import
 
     if not in_person_hours():
@@ -180,43 +186,46 @@ def fetch_all(handles: list[str], browser: str | None, on_done) -> None:
         return
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(str(collect.PROFILE_DIR), headless=False)
-        borrowed = 0
-        if browser:
+        if browser and not collect.has_session(ctx):
             try:
                 cookies = collect.browser_cookies(browser)
                 ctx.add_cookies(cookies)
-                borrowed = len(cookies)
-                print(f"borrowed {borrowed} Instagram cookies from {browser}", file=sys.stderr)
+                print(f"borrowed {len(cookies)} Instagram cookies from {browser}", file=sys.stderr)
             except Exception as e:
-                print(f"could not read {browser} cookies ({e}); using the window's "
-                      "own session", file=sys.stderr)
+                print(f"could not read {browser} cookies ({e})", file=sys.stderr)
+        if not collect.has_session(ctx):
+            ctx.close()
+            raise collect.NotLoggedIn("the logged-in profile (.pw-profile/) has no Instagram "
+                                      "session and none could be borrowed -- run "
+                                      "`ingest login` once, then retry")
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        wait = 30 if borrowed else 180
-        for i, handle in enumerate(handles):
-            if not in_person_hours():
-                print("person hours over -- stopping; rerun tomorrow", file=sys.stderr)
-                break
-            if i:
-                lo = float(os.environ.get("PROFILE_PAUSE_MIN", "20"))
-                hi = float(os.environ.get("PROFILE_PAUSE_MAX", "40"))
-                pause = pace.jitter(lo, hi)
-                print(f"pausing {pause:.0f}s", file=sys.stderr)
-                page.wait_for_timeout(pause * 1000)
-            try:
-                profile = fetch_profile(page, handle, wait)
-            except Checkpoint as e:
-                print(f"@{handle}: CHECKPOINT -- {e}", file=sys.stderr)
-                on_done(handle, None, None, f"checkpoint: {e}")
-                break
-            except Exception as e:
-                print(f"@{handle}: FAILED -- {e}", file=sys.stderr)
-                on_done(handle, None, None, str(e)[:500])
-                continue
-            avatar = None
-            if profile.get("avatar_url"):
+        try:
+            for i, handle in enumerate(handles):
+                if not in_person_hours():
+                    print("person hours over -- stopping; rerun tomorrow", file=sys.stderr)
+                    break
+                if i:
+                    lo = float(os.environ.get("PROFILE_PAUSE_MIN", "20"))
+                    hi = float(os.environ.get("PROFILE_PAUSE_MAX", "40"))
+                    pause = pace.jitter(lo, hi)
+                    print(f"pausing {pause:.0f}s", file=sys.stderr)
+                    page.wait_for_timeout(pause * 1000)
                 try:
-                    avatar = save_avatar(ctx, profile["avatar_url"], handle)
+                    profile = fetch_profile(page, handle, wait=30)
+                except Blocked as e:
+                    print(f"@{handle}: BLOCKED -- {e}", file=sys.stderr)
+                    on_done(handle, None, None, f"blocked: {e}")
+                    raise
                 except Exception as e:
-                    print(f"@{handle}: avatar failed -- {e}", file=sys.stderr)
-            on_done(handle, profile, avatar, None)
-        ctx.close()
+                    print(f"@{handle}: FAILED -- {e}", file=sys.stderr)
+                    on_done(handle, None, None, str(e)[:500])
+                    continue
+                avatar = None
+                if profile.get("avatar_url"):
+                    try:
+                        avatar = save_avatar(ctx, profile["avatar_url"], handle)
+                    except Exception as e:
+                        print(f"@{handle}: avatar failed -- {e}", file=sys.stderr)
+                on_done(handle, profile, avatar, None)
+        finally:
+            ctx.close()
