@@ -12,7 +12,9 @@ import sqlite3
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -26,35 +28,67 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def process_url(conn, url: str, page) -> str:
-    """One reel end to end. Any stage failure is recorded on the post row and
-    swallowed — a batch run must never die on one bad URL."""
-    print(f"-> {url}")
-    ts = now_iso()
-    try:
-        meta, video, wav = fetch.fetch(url, page)
-    except reelpage.ReelUnavailable as e:
-        # This reel, not the session -- Blocked is the other case and is
-        # deliberately not caught here: it has to stop the whole run.
-        # No metadata yet, so key the row on the URL-parsed shortcode
-        # (or the URL itself for nonstandard links — still unique).
-        sc = fetch.parse_shortcode(url) or url
-        db.upsert_post(conn, url=url, shortcode=sc, status="fetch_failed",
-                       error=str(e)[:1000], fetched_at=ts)
-        n = db.bump_attempts(conn, sc)
-        if e.outcome == "no_video":
-            db.exhaust(conn, sc)
-        print(f"   fetch failed (try {n}): {e}")
-        return e.outcome
-    except Exception as e:
-        sc = fetch.parse_shortcode(url) or url
-        db.upsert_post(conn, url=url, shortcode=sc, status="fetch_failed",
-                       error=str(e)[:1000], fetched_at=ts)
-        n = db.bump_attempts(conn, sc)
-        print(f"   fetch failed (try {n}): {e}")
-        return "unknown"
+_say_lock = threading.Lock()
 
-    upload_date = meta.get("upload_date")  # yt-dlp format is YYYYMMDD
+
+def say(msg: str) -> None:
+    """print, one whole line at a time: reels finish on worker threads now,
+    and two threads' prints can otherwise splice into one garbled line."""
+    with _say_lock:
+        print(msg, flush=True)
+
+
+# whisper-cli loads its 1.6 GB model per call and runs on the GPU; two at
+# once only fight over both. Extraction, an API wait, is what overlaps.
+_whisper_lock = threading.Lock()
+
+
+def _record_fetch_failure(conn, url: str, ts: str, e: Exception, tag: str = "   ") -> int:
+    # No metadata yet, so key the row on the URL-parsed shortcode
+    # (or the URL itself for nonstandard links — still unique).
+    sc = fetch.parse_shortcode(url) or url
+    db.upsert_post(conn, url=url, shortcode=sc, status="fetch_failed",
+                   error=str(e)[:1000], fetched_at=ts)
+    n = db.bump_attempts(conn, sc)
+    say(f"{tag}fetch failed (try {n}): {e}")
+    return n
+
+
+def fetch_one(conn, url: str, page, ts: str) -> tuple[str, tuple | None]:
+    """The browser half of one reel. Returns (outcome, (post, video) or None).
+
+    Records a per-reel failure on the post row. Blocked propagates: it is
+    the session, not the reel, and has to stop the whole run -- it once
+    didn't, because it is an Exception and the catch-all below took it.
+    """
+    say(f"-> {url}")
+    try:
+        return "ok", fetch.download(url, page)
+    except breaker.Blocked:
+        raise
+    except reelpage.ReelUnavailable as e:
+        _record_fetch_failure(conn, url, ts, e)
+        if e.outcome == "no_video":
+            db.exhaust(conn, fetch.parse_shortcode(url) or url)
+        return e.outcome, None
+    except Exception as e:
+        _record_fetch_failure(conn, url, ts, e)
+        return "unknown", None
+
+
+def finish_one(conn, url: str, post: dict, src: Path, ts: str) -> None:
+    """The local half of one reel: prepare, transcribe, extract. Touches
+    neither the browser nor Instagram, so it runs on a worker thread with
+    its own connection. Every stage failure is recorded on the post row
+    and swallowed -- a run must never die on one bad reel."""
+    tag = f"   [{post['code']}] "
+    try:
+        meta, video, wav = fetch.prepare(post, src)
+    except Exception as e:
+        _record_fetch_failure(conn, url, ts, e, tag)
+        return
+
+    upload_date = meta.get("upload_date")  # YYYYMMDD, as yt-dlp wrote it
     if upload_date and len(upload_date) == 8:
         upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
     common = dict(
@@ -77,15 +111,16 @@ def process_url(conn, url: str, page) -> str:
         # frames pass, which would extract a wav from a video that has no audio
         # and try again. An empty list means decided.
         transcript, engine, segs = "", None, []
-        print("   no audio track — extracting from caption + frames only")
+        say(f"{tag}no audio track — extracting from caption + frames only")
     else:
         try:
-            transcript, engine, segs = transcribe.transcribe(wav)
+            with _whisper_lock:
+                transcript, engine, segs = transcribe.transcribe(wav)
         except Exception as e:
             db.upsert_post(conn, **common, status="transcribe_failed",
                            error=str(e)[:1000])
-            print(f"   transcribe failed: {e}")
-            return "ok"
+            say(f"{tag}transcribe failed: {e}")
+            return
 
     low = transcribe.is_low_content(transcript)
     post_id = db.upsert_post(conn, **common, transcript=transcript,
@@ -98,15 +133,25 @@ def process_url(conn, url: str, page) -> str:
     if wav is not None:
         wav.unlink(missing_ok=True)
     if low:
-        print("   low_content: transcript under 50 chars (music-only reel?)")
+        say(f"{tag}low_content: transcript under 50 chars (music-only reel?)")
     # Extraction still runs on low-content reels: the caption and on-screen
     # text often name the restaurant and location even when nobody speaks.
     frames = fetch.sample_frames(video, meta.get("duration") or 0)
-    run_extraction(conn, post_id, common["caption"], transcript, frames)
-    return "ok"
+    run_extraction(conn, post_id, common["caption"], transcript, frames, tag)
 
 
-def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
+def process_url(conn, url: str, page) -> str:
+    """One reel end to end, both halves in sequence (`ingest url`).
+    Returns the fetch outcome; later-stage failures are on the post row."""
+    ts = now_iso()
+    outcome, got = fetch_one(conn, url, page, ts)
+    if got:
+        finish_one(conn, url, *got, ts)
+    return outcome
+
+
+def run_extraction(conn, post_id: int, caption, transcript, frames,
+                   tag: str = "   ") -> None:
     try:
         data, raw, model = extract.extract(caption, transcript, frames)
     except Exception as e:
@@ -117,7 +162,7 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
         conn.execute("UPDATE posts SET status = 'extract_failed', error = ? WHERE id = ?",
                      (str(e)[:1000], post_id))
         conn.commit()
-        print(f"   extract failed: {e}")
+        say(f"{tag}extract failed: {e}")
         return
     db.insert_extraction(conn, post_id, model, data, raw, now_iso())
     conn.execute("UPDATE posts SET status = 'ok', error = NULL, attempts = 0 "
@@ -126,7 +171,7 @@ def run_extraction(conn, post_id: int, caption, transcript, frames) -> None:
     mentions = data.get("mentions") or []
     summary = ", ".join(f"{m.get('restaurant_name') or '?'} ({m.get('city') or 'no city'})"
                         for m in mentions)
-    print(f"   ok: {summary or 'no restaurant identified'}")
+    say(f"{tag}ok: {summary or 'no restaurant identified'}")
 
 
 # One bad reel is routine; ten in a row is the machine, not the data.
@@ -134,12 +179,22 @@ MAX_CONSECUTIVE_FAILURES = 10
 
 
 def fetch_urls(conn, urls: list[str], force: bool = False) -> tuple[int, int]:
-    """Fetch each URL in order through the anonymous browser, pacing between
-    actual downloads. Shared by `batch` and `run`. Returns (fetched, skipped).
+    """Fetch each URL in order through the anonymous browser; transcribe
+    and extract on a worker pool. Shared by `batch` and `run`. Returns
+    (fetched, skipped).
+
+    The browser used to sit idle for the ~12s it took to process each reel
+    (shrink, whisper, the extraction call) before loading the next. Now it
+    hands the downloaded video to a worker and moves on, paced only by
+    BATCH_SLEEP_MIN/MAX -- so reel pages come faster, which is the point,
+    and that knob is how to slow them back down. PROCESS_WORKERS sets the
+    pool size; a bounded queue in front of it makes the browser wait when
+    processing falls behind, so a slow API never piles up videos.
 
     Raises Blocked -- straight from a login wall or challenge, or after
     UNKNOWN_STREAK_TO_TRIP unreadable pages in a row. Nothing here retries
-    into a block; the caller trips the breaker and ends the run.
+    into a block. Reels already downloaded still finish before it
+    propagates; the caller trips the breaker and ends the run.
     """
     todo = []
     skipped = 0
@@ -152,49 +207,70 @@ def fetch_urls(conn, urls: list[str], force: bool = False) -> tuple[int, int]:
     if not todo:
         return 0, skipped   # no browser for nothing to do
 
-    fetched = broken = unknown = 0
-    with reelpage.anon_page() as page:
-        for url in todo:
-            if fetched:
-                # Randomized delay between reel pages -- only between actual
-                # fetches, skipped URLs don't cost a sleep.
-                lo = float(os.environ.get("BATCH_SLEEP_MIN", "3"))
-                hi = float(os.environ.get("BATCH_SLEEP_MAX", "5"))
-                delay = pace.jitter(lo, hi)
-                if delay >= 0.5:  # a "sleeping 0s" line per reel is just log noise
-                    print(f"   sleeping {delay:.0f}s")
-                    time.sleep(delay)
-            fetched += 1
-            try:
-                outcome = process_url(conn, url, page)
+    workers = max(1, int(os.environ.get("PROCESS_WORKERS", "3")))
+    slots = threading.BoundedSemaphore(workers * 2)
+    broken_lock, stop = threading.Lock(), threading.Event()
+    broken = 0
+
+    def work(url, post, src, ts):
+        nonlocal broken
+        c = db.connect()   # sqlite connections stay on their own thread
+        try:
+            finish_one(c, url, post, src, ts)
+            with broken_lock:
                 broken = 0
-            except breaker.Blocked:
-                raise
-            except Exception as e:
-                # process_url records per-stage failures on the post row itself,
-                # so getting here means something outside those handlers broke --
-                # a locked database, a full disk. Its docstring already promises
-                # a run never dies on one URL; that promise had a hole in it
-                # (db.insert_extraction sits outside run_extraction's try) and an
-                # eight-hour run died in it. The url stays pending, so it retries.
+        except Exception as e:
+            # finish_one records per-stage failures on the post row itself,
+            # so getting here means something outside those handlers broke --
+            # a locked database, a full disk. The url stays pending, so it
+            # retries next time.
+            say(f"   [{post['code']}] ABORTED: {type(e).__name__}: {e}")
+            try:
+                c.rollback()
+            except Exception:
+                pass
+            with broken_lock:
                 broken += 1
-                print(f"   ABORTED: {type(e).__name__}: {e}")
-                try:
-                    conn.rollback()
-                except Exception:
-                    pass
                 if broken >= MAX_CONSECUTIVE_FAILURES:
+                    stop.set()
+        finally:
+            c.close()
+            slots.release()
+
+    fetched = unknown = 0
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="reel")
+    try:
+        with reelpage.anon_page() as page:
+            for url in todo:
+                if stop.is_set():
                     # Systemic, not one bad reel. Stopping beats spending the
-                    # night downloading and transcribing thousands of reels only
-                    # to fail at the last step of each.
-                    print(f"stopping: {broken} reels in a row failed outside "
-                          f"their own error handling", file=sys.stderr)
+                    # day downloading reels that all fail the same way.
+                    say(f"stopping: {MAX_CONSECUTIVE_FAILURES} reels in a row "
+                        "failed outside their own error handling")
                     break
-                continue
-            unknown = unknown + 1 if outcome == "unknown" else 0
-            if unknown >= breaker.UNKNOWN_STREAK_TO_TRIP:
-                raise breaker.Blocked(
-                    f"{unknown} reel pages in a row came back unreadable", "anon")
+                if fetched:
+                    # Randomized delay between reel pages -- only between
+                    # actual fetches, skipped URLs don't cost a sleep.
+                    lo = float(os.environ.get("BATCH_SLEEP_MIN", "3"))
+                    hi = float(os.environ.get("BATCH_SLEEP_MAX", "5"))
+                    delay = pace.jitter(lo, hi)
+                    if delay >= 0.5:  # a "sleeping 0s" line per reel is just log noise
+                        say(f"   sleeping {delay:.0f}s")
+                        time.sleep(delay)
+                fetched += 1
+                ts = now_iso()
+                outcome, got = fetch_one(conn, url, page, ts)
+                if got:
+                    slots.acquire()   # backpressure: wait while the pool is full
+                    pool.submit(work, url, *got, ts)
+                unknown = unknown + 1 if outcome == "unknown" else 0
+                if unknown >= breaker.UNKNOWN_STREAK_TO_TRIP:
+                    raise breaker.Blocked(
+                        f"{unknown} reel pages in a row came back unreadable", "anon")
+    finally:
+        # The browser is closed by now; let downloaded reels finish, even
+        # when a block is on its way up.
+        pool.shutdown(wait=True)
     return fetched, skipped
 
 def pending_urls(conn, path: str) -> list[str]:

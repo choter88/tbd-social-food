@@ -38,13 +38,22 @@ def video_path(shortcode: str) -> Path | None:
     return None
 
 
-def fetch(url: str, page) -> tuple[dict, Path, Path | None]:
-    """Download one reel through `page` (see reelpage.anon_page).
-    Returns (metadata, video path, WAV path or None for a silent reel)."""
+def download(url: str, page) -> tuple[dict, Path]:
+    """The browser half: load the reel page through `page` (see
+    reelpage.anon_page) and write the MP4 to media/. Returns (post object,
+    video path). Raises Blocked or ReelUnavailable from reelpage."""
     MEDIA_DIR.mkdir(exist_ok=True)
     post, data = reelpage.fetch_reel(page, url)
     src = MEDIA_DIR / f"{post['code']}.mp4"
     src.write_bytes(data)
+    return post, src
+
+
+def prepare(post: dict, src: Path) -> tuple[dict, Path, Path | None]:
+    """The local half: shrink the video, read its duration, and derive the
+    WAV whisper needs. Touches nothing but ffmpeg, so it can run off the
+    browser's thread. Returns (metadata, video path, WAV path or None for a
+    silent reel)."""
     src = shrink(src)
     meta = reelpage.to_meta(post, duration_of(src))
 
@@ -67,6 +76,11 @@ def fetch(url: str, page) -> tuple[dict, Path, Path | None]:
         # last part of stderr is where ffmpeg puts the actual error
         raise RuntimeError(f"ffmpeg failed: {proc.stderr.decode(errors='replace')[-500:]}")
     return meta, src, wav
+
+
+def fetch(url: str, page) -> tuple[dict, Path, Path | None]:
+    """Both halves in sequence: download, then prepare."""
+    return prepare(*download(url, page))
 
 
 def duration_of(video: Path) -> float | None:
