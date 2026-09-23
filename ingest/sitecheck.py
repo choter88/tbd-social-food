@@ -2,7 +2,8 @@
 
 The demo checks itself when opened at demo.html#selftest -- place count,
 creator credits, Instagram links, coordinates, lock/unlock, the live map --
-and writes "demo self-test passed" (or "failed: ...") into the page. That
+and writes "demo self-test passed" or "FAILED: <what>" into the page (and
+"SELFTEST FAILED: <what>" to the console). That
 check used to need a person with a browser. This serves DIR over HTTP, as
 Replit does (from file:// the page's data fetch is blocked, so it can never
 pass), opens the page in headless Chromium, and reads the verdict.
@@ -15,7 +16,10 @@ import socketserver
 import threading
 from pathlib import Path
 
-VERDICT = re.compile(r"[^\n]*self-test (passed|failed)[^\n]*", re.I)
+# The page's own two outcomes. The failure banner does not say "self-test",
+# so matching that phrase alone read every real failure as a timeout.
+PASSED = re.compile(r"self-test passed", re.I)
+VERDICT = re.compile(r"[^\n]*(self-test passed|FAILED: )[^\n]*")
 
 
 class _Quiet(http.server.SimpleHTTPRequestHandler):
@@ -39,7 +43,7 @@ def selftest(site_dir: Path, timeout_s: float = 120) -> tuple[bool, str]:
                 page.goto(f"http://127.0.0.1:{port}/demo.html#selftest")
                 try:
                     page.wait_for_function(
-                        "/self-test (passed|failed)/i.test(document.body.innerText)",
+                        "/self-test passed|FAILED: /.test(document.body.innerText)",
                         timeout=timeout_s * 1000)
                 except Exception:
                     browser.close()
@@ -50,4 +54,4 @@ def selftest(site_dir: Path, timeout_s: float = 120) -> tuple[bool, str]:
         finally:
             srv.shutdown()
     line = m.group(0).strip() if m else ""
-    return bool(m and m.group(1).lower() == "passed"), line
+    return bool(m and PASSED.search(line)), line

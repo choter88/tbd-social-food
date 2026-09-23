@@ -11,8 +11,10 @@ from ingest import sitecheck
 # which is what fails from file:// and why this serves over HTTP.
 PAGE = """<!doctype html><body><script>
 fetch('data/x.json').then(r => r.json()).then(d => {
+  // the real page's two outcomes, verbatim (demo.template.html, 2026-09-23)
+  console.log(d.ok ? 'Cuddlefish demo self-test passed' : 'SELFTEST FAILED: a check | another');
   document.body.insertAdjacentHTML('beforeend',
-    '<div>demo self-test ' + (d.ok ? 'passed' : 'failed: 2 checks') + '</div>');
+    '<div>' + (d.ok ? 'demo self-test passed' : 'FAILED: a check | another') + '</div>');
 });
 </script></body>"""
 
@@ -31,7 +33,7 @@ def test_passed_failed_and_silent() -> None:
         assert ok and "passed" in line, (ok, line)
     with tempfile.TemporaryDirectory() as tmp:
         ok, line = sitecheck.selftest(site(tmp, False), timeout_s=20)
-        assert not ok and "failed" in line, (ok, line)
+        assert not ok and "FAILED: a check" in line, (ok, line)   # the reason, not a timeout
     with tempfile.TemporaryDirectory() as tmp:
         ok, line = sitecheck.selftest(site(tmp, None), timeout_s=2)
         assert not ok and "no verdict" in line, (ok, line)

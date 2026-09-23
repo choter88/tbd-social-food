@@ -622,11 +622,35 @@ frames prompt ~950, so a `cache_control` marker would be a silent no-op
 
 ## Publishing to the site repo
 
-If the site repo is checked out beside this one (`../nomnom`, or wherever
-`NOMNOM_DIR` points), `publish.sh` ends by writing the three files its
-build reads -- `src/demo.json`, `src/places.tsv`, `src/creators.txt` -- and
-running its `src/export_db.py`. No checkout means no publish step and no
-error, so a machine that only ingests is unaffected.
+Every evening `publish.sh` ends with `site-publish.sh`, which rebuilds the
+site (github.com/choter88/nomnom-demo) from that day's data, checks it, and
+pushes it to GitHub's `main`:
+
+1. Resets its own clone, `../nomnom-publish`, to GitHub's `main`, exactly.
+   It never touches `../nomnom`: nothing half-done in a working copy can be
+   swept into a data commit. Your checkout gets the result by `git pull`.
+2. Exports tonight's data into it (`demo.json`, `places.tsv`, the roster).
+3. Adds display names for new creators (`ingest export-names |
+   merge_names.py`), then runs the site repo's own build steps, with the
+   logo palette refreshed (`build_all.py --palette`).
+4. Opens `site/demo.html#selftest` in headless Chromium, served over HTTP
+   as Replit serves it (`ingest site-selftest`), and **pushes only if it
+   passes**. Any failure leaves GitHub as it was and says why in
+   `scheduled.log`; the build's own output is in `../nomnom-publish.build.log`.
+
+**What is left for you: in Replit, open the Git pane, Pull, then Publish.**
+It works from any browser, including a phone. Pull first: publishing
+without it republishes whatever the workspace already had. Then confirm
+it's live (`https://cuddlefish.app/app.js` should return 200).
+
+One-time setup on a new machine: `git clone
+https://github.com/choter88/nomnom-demo.git ../nomnom-publish`. No clone,
+no site step, and no error. `NOMNOM_DIR` overrides the location.
+
+A creator who qualifies for the site but has no logo yet is held back and
+named in the log ("held back until they have a logo: ...") rather than
+failing everyone's build. Add `src/logos/<handle>.jpg` in the site repo and
+they appear the next night.
 
 The site's ROSTER comes from `ingest export-roster`, not a straight copy of
 `creators.txt`. The two lists answer different questions: this one says
@@ -645,9 +669,9 @@ succeed and are non-empty. A half-written `demo.json` is worse than a stale
 one: `export_db.py` reads it without complaint and quietly publishes a
 smaller dataset.
 
-Deliberately not automated: pushing the built site, and seeding Supabase.
-The first needs the creator avatars settled, the second puts a service-role
-key on the ingesting machine.
+Deliberately not automated: Replit's Publish (a person should look before a
+public page changes), and seeding Supabase (it puts a service-role key on
+the ingesting machine).
 
 ## Moving to another machine
 
