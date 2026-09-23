@@ -105,6 +105,32 @@ def test_fetch_reel_checks_before_loading() -> None:
     assert order == [("goto", [])], order                   # logged out before the page loaded
 
 
+# The logged-out modal's shape as Instagram served it on 2026-09-23: a
+# role=dialog whose close control is an svg labelled "Close" inside a
+# role=button div. Escape does nothing to it; only the X closes it.
+MODAL = """<div role="dialog" id="m">
+  <div role="button" onclick="document.getElementById('m').remove()">
+    <svg aria-label="Close" width="24" height="24"><rect width="24" height="24"/></svg>
+  </div>
+  <p>Never miss a post from someone</p>
+</div>"""
+
+
+def test_dismiss_signup_clicks_the_x() -> None:
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(headless=True)
+        page = b.new_page()
+        page.set_content(MODAL)
+        page.keyboard.press("Escape")                              # what the code used to do
+        assert page.locator('[role="dialog"]').count() == 1       # ...and it does nothing
+        assert reelpage.dismiss_signup(page, wait=(0.0, 0.0)) is True
+        assert page.locator('[role="dialog"]').count() == 0       # the X closed it
+        page.set_content("<p>no modal this time</p>")
+        assert reelpage.dismiss_signup(page, wait=(0.0, 0.0), appear_ms=300) is False
+        b.close()
+
+
 if __name__ == "__main__":
     test_to_meta()
     test_pick_video()
@@ -112,4 +138,5 @@ if __name__ == "__main__":
     test_classify()
     test_ensure_logged_out()
     test_fetch_reel_checks_before_loading()
+    test_dismiss_signup_clicks_the_x()
     print("reelpage checks passed")

@@ -187,6 +187,28 @@ def _find_post_in_page(page, shortcode: str) -> dict | None:
     return None
 
 
+def dismiss_signup(page, wait: tuple[float, float] = (0.6, 2.0),
+                   appear_ms: int = 4000) -> bool:
+    """Close the logged-out "Never miss a post" modal the way a person
+    does: a beat to take it in, then its X. Returns True if there was one.
+
+    Escape does nothing to it -- this used to press Escape, and the modal
+    sat over every reel for the whole run until someone watching noticed
+    (2026-09-23). It is up within ~2s of the page loading.
+    """
+    close = page.locator('[role="dialog"] svg[aria-label="Close"]').first
+    try:
+        close.wait_for(state="visible", timeout=appear_ms)
+    except Exception:
+        return False                  # no modal this time
+    page.wait_for_timeout(pace.jitter(*wait) * 1000)
+    try:
+        close.click(timeout=3000)
+    except Exception:
+        return False                  # cosmetic: the download does not need it gone
+    return True
+
+
 def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple[dict, bytes]:
     """Load the reel page, read its post object, download the MP4 in-page.
 
@@ -214,7 +236,7 @@ def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple
         raise ReelUnavailable(outcome, page.url)
 
     # The logged-out signup modal: a person closes it, then watches a bit.
-    page.keyboard.press("Escape")
+    dismiss_signup(page)
     page.wait_for_timeout(pace.jitter(*dwell) * 1000)
 
     video = pick_video(post.get("video_versions") or [])
