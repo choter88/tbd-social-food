@@ -68,7 +68,8 @@ def fetch_one(conn, url: str, page, ts: str) -> tuple[str, tuple | None]:
         raise
     except reelpage.ReelUnavailable as e:
         _record_fetch_failure(conn, url, ts, e)
-        if e.outcome == "no_video":
+        # fails the same way every time: asking again is a wasted page load
+        if e.outcome in ("no_video", "restricted"):
             db.exhaust(conn, fetch.parse_shortcode(url) or url)
         return e.outcome, None
     except Exception as e:

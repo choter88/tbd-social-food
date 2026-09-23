@@ -25,13 +25,19 @@ ANON_PROFILE_DIR = Path(".pw-anon")
 # Logged out the page says "Post isn't available"; logged in, "Sorry, this
 # page isn't available." Match the part they share.
 UNAVAILABLE_RE = re.compile(r"isn.t available|not available|page not found", re.I)
+# Reels no logged-out visitor can see, however often asked: age-gated ones
+# (bars, breweries -- common in food reviews) and private profiles' posts.
+# Texts as served 2026-09-23.
+RESTRICTED_RE = re.compile(
+    r"age-restricted|people under 18 can.t see|this (profile|account) is private", re.I)
 CHALLENGE_RE = re.compile(r"try again later|wait a few minutes|suspicious|confirm it.s you", re.I)
 
 
 class ReelUnavailable(Exception):
-    """This reel, not the session: deleted, private, an image post, or a
-    page that could not be read. `outcome` is one of unavailable / no_video
-    / unknown. Recorded as fetch_failed on the post row, never fatal."""
+    """This reel, not the session: deleted, private or age-gated, an image
+    post, or a page that could not be read. `outcome` is one of unavailable
+    / restricted / no_video / unknown. Recorded as fetch_failed on the post
+    row, never fatal."""
 
     def __init__(self, outcome: str, detail: str = ""):
         super().__init__(f"{outcome}: {detail}" if detail else outcome)
@@ -49,6 +55,11 @@ def classify(url: str, text: str, has_post: bool, has_login_form: bool = False,
         return "login_wall"
     if has_post:
         return "ok"
+    # before "unavailable": these used to fall through to "unknown", which
+    # counts toward the streak that stops the run -- a creator with a few
+    # age-gated reels in a row could halt it for 12h over nothing.
+    if RESTRICTED_RE.search(text or ""):
+        return "restricted"
     if UNAVAILABLE_RE.search(text or ""):
         return "unavailable"
     return "unknown"

@@ -169,10 +169,26 @@ def _urls_file(tmp: str, urls: list[str]) -> str:
     return str(f)
 
 
+def test_restricted_reels_never_trip_and_are_given_up_at_once() -> None:
+    """Age-restricted and private reels fail the same way every time. They
+    must not count toward the unknown streak (a run of them would stop the
+    whole run for 12h) and must not be retried."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def restricted(url, page):
+            raise reelpage.ReelUnavailable("restricted", url)
+        rig(tmp, download=restricted)
+        conn = db.connect()
+        urls = [R.format(f"a{i}") for i in range(5)]
+        assert cli.fetch_urls(conn, urls) == (5, 0)          # no Blocked
+        assert all(db.post_exhausted(conn, fetch.parse_shortcode(u)) for u in urls)
+        assert cli.fetch_urls(conn, urls) == (0, 5)          # and not tried again
+
+
 if __name__ == "__main__":
     test_processing_overlaps_and_whisper_is_serial()
     test_blocked_stops_at_once_and_in_flight_reels_finish()
     test_unknown_streak_trips_but_unavailable_does_not()
     test_process_url_still_does_one_reel_end_to_end()
     test_redirected_url_is_done_once_its_reel_is()
+    test_restricted_reels_never_trip_and_are_given_up_at_once()
     print("pipeline checks passed")

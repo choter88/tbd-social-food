@@ -61,6 +61,12 @@ def test_classify() -> None:
     assert c(REEL, "Please wait a few minutes before you try again.", False) == "challenge"
     assert c(REEL, "", False, status=429) == "challenge"
     assert c(REEL, "", False) == "unknown"
+    # visible to nobody logged out -- the reel, not a block (texts as served 2026-09-23)
+    assert c(REEL, "Log In Sign Up People under 18 can't see this content", False) == "restricted"
+    assert c(REEL, "Age-restricted content This content is age-restricted", False) == "restricted"
+    assert c(REEL, "Log In Sign Up This profile is private Follow x to see", False) == "restricted"
+    # a caption that happens to say so does not turn a real post into one
+    assert c(REEL, "our age-restricted bar menu", has_post=True) == "ok"
     # a challenge outranks a post object that happens to be present
     assert c("https://www.instagram.com/challenge/", "", has_post=True) == "challenge"
 
