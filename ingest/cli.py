@@ -174,6 +174,12 @@ def run_extraction(conn, post_id: int, caption, transcript, frames,
     say(f"{tag}ok: {summary or 'no restaurant identified'}")
 
 
+def url_done(conn, url: str, sc: str | None) -> bool:
+    """This URL's reel is ingested -- by its own shortcode, or under the one
+    an alias link redirected to (see db.url_ok)."""
+    return bool(sc and db.post_ok(conn, sc)) or db.url_ok(conn, url)
+
+
 # One bad reel is routine; ten in a row is the machine, not the data.
 MAX_CONSECUTIVE_FAILURES = 10
 
@@ -200,7 +206,7 @@ def fetch_urls(conn, urls: list[str], force: bool = False) -> tuple[int, int]:
     skipped = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)
-        if not force and sc and (db.post_ok(conn, sc) or db.post_exhausted(conn, sc)):
+        if not force and (url_done(conn, url, sc) or (sc and db.post_exhausted(conn, sc))):
             skipped += 1
         else:
             todo.append(url)
@@ -282,7 +288,7 @@ def pending_urls(conn, path: str) -> list[str]:
     out, seen = [], set()
     for u in urls:
         sc = fetch.parse_shortcode(u)
-        if u in seen or (sc and (db.post_ok(conn, sc) or db.post_exhausted(conn, sc))):
+        if u in seen or url_done(conn, u, sc) or (sc and db.post_exhausted(conn, sc)):
             continue
         seen.add(u)
         out.append(u)
@@ -325,7 +331,7 @@ def prune_batch_file(conn, path: str) -> None:
             kept.append(line)
             continue
         sc = fetch.parse_shortcode(s)
-        if sc and db.post_ok(conn, sc):
+        if url_done(conn, s, sc):
             removed += 1
             continue
         kept.append(line)
@@ -366,7 +372,7 @@ def prune_urls(conn, path: str, keep: int, dry_run: bool,
         if not s:
             continue
         sc = fetch.parse_shortcode(s)
-        if sc and db.post_ok(conn, sc):
+        if url_done(conn, s, sc):
             finished.add(i)
         elif sc and db.post_exhausted(conn, sc):
             continue          # not pending, not dropped: left for the record

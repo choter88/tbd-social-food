@@ -106,6 +106,8 @@ def connect() -> sqlite3.Connection:
         # brand new (deep re-scrape of 200 reels each).
         conn.execute(BACKFILL_CREATORS)
         conn.commit()
+    # url_ok() runs once per pending URL, thousands of times a run.
+    conn.execute("CREATE INDEX IF NOT EXISTS posts_url ON posts(url)")
     return conn
 
 
@@ -150,6 +152,17 @@ def post_exhausted(conn: sqlite3.Connection, shortcode: str) -> bool:
     return conn.execute(
         "SELECT 1 FROM posts WHERE shortcode = ? AND status = 'fetch_failed' "
         "AND attempts >= ?", (shortcode, MAX_ATTEMPTS)).fetchone() is not None
+
+
+def url_ok(conn: sqlite3.Connection, url: str) -> bool:
+    """True if a reel fetched from this URL was ingested -- under whatever
+    shortcode it turned out to have. Some links are aliases Instagram
+    redirects to the reel's real code (/reel/BIYiEyxAB5b/ -> DccQ-6Bo572);
+    keyed on the alias alone, such a URL never looks done and is fetched
+    again every time it is drawn."""
+    return conn.execute(
+        "SELECT 1 FROM posts WHERE url = ? AND status = 'ok'", (url,)
+    ).fetchone() is not None
 
 
 def post_ok(conn: sqlite3.Connection, shortcode: str) -> bool:

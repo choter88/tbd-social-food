@@ -144,9 +144,35 @@ def test_process_url_still_does_one_reel_end_to_end() -> None:
         assert tuple(row) == ("ok", "someone")
 
 
+def test_redirected_url_is_done_once_its_reel_is() -> None:
+    """Some links are aliases Instagram redirects to the reel's real code
+    (/reel/BIYiEyxAB5b/ -> DccQ-6Bo572). The reel is stored under the real
+    code; the alias URL must count as done, or it is re-fetched forever."""
+    with tempfile.TemporaryDirectory() as tmp:
+        _, _, _, fake = rig(tmp)
+        def redirected(url, page):
+            post, src = fake(url, page)
+            return {"code": "REALCODE"}, src
+        fetch.download = redirected
+        conn = db.connect()
+        alias = R.format("ALIAS")
+        db.upsert_post(conn, url=alias, shortcode="ALIAS", status="fetch_failed")
+        assert cli.fetch_urls(conn, [alias]) == (1, 0)
+        assert db.post_ok(conn, "REALCODE")
+        assert cli.pending_urls(conn, _urls_file(tmp, [alias])) == []
+        assert cli.fetch_urls(conn, [alias]) == (0, 1)      # skipped, not re-fetched
+
+
+def _urls_file(tmp: str, urls: list[str]) -> str:
+    f = Path(tmp) / "urls.txt"
+    f.write_text("\n".join(urls) + "\n")
+    return str(f)
+
+
 if __name__ == "__main__":
     test_processing_overlaps_and_whisper_is_serial()
     test_blocked_stops_at_once_and_in_flight_reels_finish()
     test_unknown_streak_trips_but_unavailable_does_not()
     test_process_url_still_does_one_reel_end_to_end()
+    test_redirected_url_is_done_once_its_reel_is()
     print("pipeline checks passed")
