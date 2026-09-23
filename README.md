@@ -90,6 +90,13 @@ This is intended for your own IP and your own session. Reels are paced with
 `BATCH_SLEEP_MIN`–`BATCH_SLEEP_MAX` seconds between them; both profiles are
 bounded only by the working-day windows described under `ingest run`.
 
+The browser only fetches. Each downloaded video goes to a small worker pool
+(`PROCESS_WORKERS`, default 3) that shrinks, transcribes and extracts it
+while the browser moves on to the next reel -- whisper one at a time (it is
+a 1.6 GB model on the GPU), the extraction API calls overlapping. That
+roughly halves the time per reel, and it means reel pages are loaded faster
+than when processing ran inline: raise `BATCH_SLEEP_MIN`/`MAX` to slow them.
+
 A login wall or a checkpoint from either profile stops the run immediately
 and writes `.blocked-until` (now + `BLOCK_COOLOFF_HOURS`, default 12); no run
 starts before then. Check Instagram in Safari yourself first, then delete the
@@ -511,6 +518,21 @@ launchctl start com.reelingest.daily && tail -f scheduled.log
 
 To stop it: `launchctl bootout gui/$(id -u)/com.reelingest.daily`.
 
+A second job publishes every evening at 19:30, after the run has gone to
+bed. `ingest run` no longer exits between days, so a publish at the end of
+`run-ingest.sh` would never come; `publish.sh` (shrink, geocode, contacts,
+status, publish) has its own lock and its own job. It runs directly rather
+than through Terminal.app -- it reads no browser cookies. Install it the
+same way:
+
+```bash
+cp com.reelingest.publish.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelingest.publish.plist
+```
+
+Publish now, without waiting for the evening: `./publish.sh`, or
+`launchctl kickstart gui/$(id -u)/com.reelingest.publish`.
+
 Two requirements worth knowing. It is a LaunchAgent rather than a Daemon
 because `ingest collect` drives a visible browser, which needs the logged-in
 GUI session — so **the machine must be logged in** (locked screen is fine,
@@ -601,7 +623,7 @@ frames prompt ~950, so a `cache_control` marker would be a silent no-op
 ## Publishing to the site repo
 
 If the site repo is checked out beside this one (`../nomnom`, or wherever
-`NOMNOM_DIR` points), the scheduled run ends by writing the three files its
+`NOMNOM_DIR` points), `publish.sh` ends by writing the three files its
 build reads -- `src/demo.json`, `src/places.tsv`, `src/creators.txt` -- and
 running its `src/export_db.py`. No checkout means no publish step and no
 error, so a machine that only ingests is unaffected.

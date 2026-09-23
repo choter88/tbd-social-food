@@ -1340,7 +1340,12 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool, everything: bool = False)
     # sweep can need it. The marker's mtime is that sweep; --all ignores it.
     marker = fetch.MEDIA_DIR / ".shrink-swept"
     since = 0.0 if (everything or not marker.exists()) else marker.stat().st_mtime
-    fresh = [v for v in videos if v.stat().st_mtime > since]
+    # Leave the last few minutes alone: publish.sh can run while `ingest run`
+    # is fetching, and a video between its download and the worker's own
+    # shrink would otherwise get two ffmpegs writing the same .shrunk.mp4.
+    # The marker is set to the cutoff, not now, so those are swept next time.
+    cutoff = time.time() - 600
+    fresh = [v for v in videos if since < v.stat().st_mtime <= cutoff]
     todo = [v for v in fresh if fetch.height_of(v) > fetch.STORE_HEIGHT]
     if limit:
         todo = todo[:limit]
@@ -1349,6 +1354,7 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool, everything: bool = False)
               f"all {fetch.STORE_HEIGHT}px or smaller")
         if not dry_run and not limit:
             marker.touch()
+            os.utime(marker, (cutoff, cutoff))
         return
     before_all = sum(v.stat().st_size for v in todo)
     print(f"{len(todo)} of {len(videos)} videos above {fetch.STORE_HEIGHT}px "
@@ -1367,6 +1373,7 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool, everything: bool = False)
     print(f"\nfreed {freed / 1e9:.2f} GB of {before_all / 1e9:.1f} GB")
     if not limit:
         marker.touch()   # a complete sweep; a --limit run is not one
+        os.utime(marker, (cutoff, cutoff))
 
 
 def cmd_export_places(conn) -> None:

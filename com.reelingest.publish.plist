@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.reelingest.publish</string>
+
+    <!-- Evenings, after `ingest run` has gone to bed (bedtime is drawn
+         between 5:45 and 6:30pm): post-process and publish the day's
+         reels. Separate from com.reelingest.daily because that run no
+         longer exits between days, so a publish at its end never came.
+
+         Run directly, not through Terminal.app like the daily job: nothing
+         here reads Safari's cookie store, so it needs no Full Disk Access.
+         No start jitter either -- nothing here talks to Instagram. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/choclaw/tbd-social-food/publish.sh</string>
+    </array>
+
+    <key>StartCalendarInterval</key>
+    <dict>
+        <key>Hour</key><integer>19</integer>
+        <key>Minute</key><integer>30</integer>
+    </dict>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/choclaw/tbd-social-food</string>
+
+    <key>StandardOutPath</key>
+    <string>/Users/choclaw/tbd-social-food/scheduled.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/choclaw/tbd-social-food/scheduled.log</string>
+
+    <!-- Homebrew's bin is not on launchd's default PATH; ffmpeg lives there. -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
