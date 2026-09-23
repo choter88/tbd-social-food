@@ -33,6 +33,10 @@ echo $$ > "$LOCK/pid"
 trap 'rm -rf "$LOCK"' EXIT
 
 echo "=== $(date '+%F %T') publish starting ==="
+# launchd hands this a file, not a terminal, and Python block-buffers
+# output to files -- progress would land in scheduled.log in 8 KB lumps,
+# indistinguishable from a hang.
+export PYTHONUNBUFFERED=1
 source .venv/bin/activate || { echo "no .venv — see README setup"; exit 1; }
 
 # New downloads are re-encoded during fetch, so this is only a safety net:
