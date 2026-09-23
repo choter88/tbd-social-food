@@ -65,9 +65,51 @@ def test_classify() -> None:
     assert c("https://www.instagram.com/challenge/", "", has_post=True) == "challenge"
 
 
+class FakeCtx:
+    def __init__(self, cookies):
+        self.jar, self.cleared = cookies, []
+    def cookies(self, url=None):
+        return list(self.jar)
+    def clear_cookies(self, **kw):
+        self.cleared.append(kw)
+        self.jar = [c for c in self.jar if not kw["domain"].search(c["domain"])]
+
+
+IG = ".instagram.com"
+
+
+def test_ensure_logged_out() -> None:
+    logged_in = FakeCtx([{"name": "sessionid", "value": "abc", "domain": IG},
+                         {"name": "mid", "value": "m", "domain": IG},
+                         {"name": "other", "value": "x", "domain": ".example.com"}])
+    assert reelpage.ensure_logged_out(logged_in) is True
+    assert [c["name"] for c in logged_in.jar] == ["other"]      # every instagram cookie gone
+    anon = FakeCtx([{"name": "mid", "value": "m", "domain": IG}])
+    assert reelpage.ensure_logged_out(anon) is False and anon.cleared == []
+    empty = FakeCtx([{"name": "sessionid", "value": "", "domain": IG}])
+    assert reelpage.ensure_logged_out(empty) is False          # an emptied cookie is not a login
+
+
+def test_fetch_reel_checks_before_loading() -> None:
+    order = []
+    ctx = FakeCtx([{"name": "sessionid", "value": "abc", "domain": IG}])
+    class Page:
+        context = ctx
+        def goto(self, url, **kw):
+            order.append(("goto", [c["name"] for c in ctx.jar]))
+            raise RuntimeError("stop here")
+    try:
+        reelpage.fetch_reel(Page(), REEL)
+    except reelpage.ReelUnavailable:
+        pass
+    assert order == [("goto", [])], order                   # logged out before the page loaded
+
+
 if __name__ == "__main__":
     test_to_meta()
     test_pick_video()
     test_find_post()
     test_classify()
+    test_ensure_logged_out()
+    test_fetch_reel_checks_before_loading()
     print("reelpage checks passed")

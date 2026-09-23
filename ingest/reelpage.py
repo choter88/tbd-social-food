@@ -11,6 +11,7 @@ reel pages need no account, so the heavy path has no account to flag.
 import base64
 import json
 import re
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -128,6 +129,30 @@ _DOWNLOAD_JS = """async (url) => {
 }"""
 
 
+_INSTAGRAM = re.compile(r"(^|\.)instagram\.com$")
+
+
+def ensure_logged_out(ctx) -> bool:
+    """Remove any Instagram login from this browser. Returns True if there
+    was one.
+
+    Nothing in this code ever logs this profile in, but its window sits on
+    Instagram reel pages that invite you to, and on 2026-09-21 someone did:
+    every reel after that was fetched on the account -- ~1,600 of them over
+    2.5 days, the exact load this profile exists to keep off it -- and
+    nothing noticed. Every Instagram cookie goes, not just sessionid: the
+    device ids were tied to the account the moment it logged in.
+    """
+    if not any(c["name"] == "sessionid" and c.get("value")
+               for c in ctx.cookies("https://www.instagram.com")):
+        return False
+    ctx.clear_cookies(domain=_INSTAGRAM)
+    print("WARNING: the anonymous reel browser (.pw-anon) was logged in to "
+          "Instagram -- removed that login. Don't sign in in that window; the "
+          "account's window is `ingest login`.", file=sys.stderr, flush=True)
+    return True
+
+
 @contextmanager
 def anon_page():
     """A page in the never-logged-in profile. Persistent so its device
@@ -137,6 +162,7 @@ def anon_page():
     with sync_playwright() as p:
         ctx = p.chromium.launch_persistent_context(str(ANON_PROFILE_DIR), headless=False)
         try:
+            ensure_logged_out(ctx)
             yield ctx.pages[0] if ctx.pages else ctx.new_page()
         finally:
             ctx.close()
@@ -167,6 +193,9 @@ def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple
     Returns (post object, mp4 bytes). Raises Blocked on a login wall or
     challenge (the session, not the reel), ReelUnavailable otherwise.
     """
+    # Checked per reel, not only when the browser opens: the login on Sep 21
+    # happened mid-bout, with this window open between two reels.
+    ensure_logged_out(page.context)
     try:
         resp = page.goto(url, wait_until="load")
     except Exception as e:
