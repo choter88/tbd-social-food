@@ -123,4 +123,10 @@ fi
 echo "=== $(date '+%F %T') publish done ==="
 }
 
-main "$@"
+main "$@"; exit $?
+
+# `; exit` on the line above matters as much as main() itself: after main
+# returns, bash reads on from its old byte offset, and in a file edited
+# mid-run that lands mid-text and runs whatever fragment is there (it ran
+# half an echo line once). Nothing below that line is ever read, so notes
+# go here, and edits to this file should keep that line's start in place.
