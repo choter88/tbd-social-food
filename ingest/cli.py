@@ -2090,6 +2090,12 @@ def main() -> None:
     p.add_argument("--no-push", action="store_true",
                    help="update creators.txt but don't commit or push")
 
+    p = sub.add_parser("site-selftest",
+                       help="serve a built site dir over HTTP and run its #selftest; "
+                            "exit 1 unless it passes")
+    p.add_argument("dir", help="the built site folder (nomnom's site/)")
+    p.add_argument("--timeout", type=float, default=120)
+
     sub.add_parser("login",
                    help="sign in to Instagram once in the collect window; the "
                         "session persists in .pw-profile/ so nothing is borrowed")
@@ -2193,6 +2199,11 @@ def main() -> None:
             cmd_add(conn, args.handles, not args.no_push)
         elif args.cmd == "run":
             cmd_run(conn, args.from_file, args.urls, args.browser)
+        elif args.cmd == "site-selftest":
+            from . import sitecheck
+            ok, line = sitecheck.selftest(Path(args.dir), args.timeout)
+            print(line or "no verdict")
+            sys.exit(0 if ok else 1)
         elif args.cmd == "login":
             sys.exit(0 if collect.login() else 1)
         elif args.cmd == "collect":
