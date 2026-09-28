@@ -7,7 +7,8 @@ from ingest.discover import CITIES, city_name, clean_finding, ig_handles, passes
 
 
 def test_cities() -> None:
-    assert len(CITIES) == 13
+    assert len(CITIES) == 15
+    assert CITIES["denver"] == "Denver, Colorado" and CITIES["atlanta"] == "Atlanta, Georgia"
     assert city_name("nyc") == "New York City"
     try:
         city_name("gotham")
