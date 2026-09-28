@@ -9,6 +9,10 @@ from ingest.discover import CITIES, city_name, clean_finding, ig_handles, passes
 def test_cities() -> None:
     assert len(CITIES) == 15
     assert CITIES["denver"] == "Denver, Colorado" and CITIES["atlanta"] == "Atlanta, Georgia"
+    # every metro needs its subreddit too: Denver was added without one and
+    # its discovery died with KeyError halfway through (2026-09-27)
+    from ingest.discover import SUBREDDITS
+    assert set(SUBREDDITS) == set(CITIES), set(CITIES) ^ set(SUBREDDITS)
     assert city_name("nyc") == "New York City"
     try:
         city_name("gotham")

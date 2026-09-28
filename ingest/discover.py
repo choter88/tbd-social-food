@@ -120,6 +120,7 @@ SUBREDDITS = {
     "boston": "boston", "chicago": "chicago", "phoenix": "phoenix",
     "minneapolis": "Minneapolis", "nashville": "nashville",
     "philadelphia": "philadelphia", "dc": "washingtondc",
+    "denver": "Denver", "atlanta": "Atlanta",
 }
 
 BROWSER_PROFILE = Path(".pw-reddit")   # its own profile: no Instagram cookies
