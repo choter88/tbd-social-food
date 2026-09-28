@@ -47,9 +47,16 @@ class ReelUnavailable(Exception):
 def classify(url: str, text: str, has_post: bool, has_login_form: bool = False,
              status: int | None = None) -> str:
     """What kind of page came back. Block signals are checked first: a
-    challenge page can carry leftover state that looks like a post."""
+    challenge page can carry leftover state that looks like a post.
+
+    Challenge *wording* only counts on a page without the post, though. A
+    reel's caption or comments can say "try again later" or "suspicious";
+    a real challenge page does not carry the reel. The redirect and the 429
+    are unambiguous and count everywhere."""
     path = urlparse(url).path
-    if "/challenge" in path or status == 429 or CHALLENGE_RE.search(text or ""):
+    if "/challenge" in path or status == 429:
+        return "challenge"
+    if not has_post and CHALLENGE_RE.search(text or ""):
         return "challenge"
     if path.startswith("/accounts/login") or has_login_form:
         return "login_wall"
@@ -239,10 +246,21 @@ def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple
     from .fetch import parse_shortcode  # local: fetch imports this module
     code = parse_shortcode(page.url) or parse_shortcode(url)
     post = _find_post_in_page(page, code) if code else None
-    outcome = classify(page.url, _page_text(page), post is not None,
+    text = _page_text(page)
+    outcome = classify(page.url, text, post is not None,
                        page.locator('input[name="username"]').count() > 0, status)
     if outcome in ("login_wall", "challenge"):
-        raise Blocked(f"{outcome} at {page.url}", "anon")
+        # What tripped it, kept: the one reel that stopped three days running
+        # left nothing to go on but the word "challenge".
+        m = CHALLENGE_RE.search(text or "")
+        shot = Path(f"reel-debug-{code or 'unknown'}.png")
+        try:
+            page.screenshot(path=str(shot))
+        except Exception:
+            shot = None
+        raise Blocked(f"{outcome} at {page.url} (HTTP {status}"
+                      + (f", text {m.group(0)!r}" if m else "")
+                      + (f", screenshot {shot}" if shot else "") + ")", "anon")
     if outcome != "ok":
         raise ReelUnavailable(outcome, page.url)
 

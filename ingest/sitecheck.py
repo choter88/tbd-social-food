@@ -37,7 +37,12 @@ def selftest(site_dir: Path, timeout_s: float = 120) -> tuple[bool, str]:
         try:
             with sync_playwright() as p:
                 browser = p.chromium.launch(headless=True)
-                page = browser.new_page()
+                # The pages carry a strict CSP (no unsafe-eval), and waiting on a
+                # condition polls by eval inside the page -- refused at once and,
+                # until this, reported as "no verdict" on two nights the site
+                # was fine. Bypassing it is the harness's business only: the
+                # page and its own scripts run exactly as served.
+                page = browser.new_context(bypass_csp=True).new_page()
                 errors: list[str] = []
                 page.on("pageerror", lambda e: errors.append(str(e)[:200]))
                 page.goto(f"http://127.0.0.1:{port}/demo.html#selftest")
@@ -45,8 +50,10 @@ def selftest(site_dir: Path, timeout_s: float = 120) -> tuple[bool, str]:
                     page.wait_for_function(
                         "/self-test passed|FAILED: /.test(document.body.innerText)",
                         timeout=timeout_s * 1000)
-                except Exception:
+                except Exception as e:
                     browser.close()
+                    if "Timeout" not in type(e).__name__:
+                        return False, f"self-test harness error: {str(e).splitlines()[0][:200]}"
                     extra = f" (page errors: {errors[:2]})" if errors else ""
                     return False, f"no verdict from the self-test in {timeout_s:.0f}s{extra}"
                 m = VERDICT.search(page.evaluate("document.body.innerText"))

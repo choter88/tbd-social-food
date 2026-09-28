@@ -184,6 +184,25 @@ def test_restricted_reels_never_trip_and_are_given_up_at_once() -> None:
         assert cli.fetch_urls(conn, urls) == (0, 5)          # and not tried again
 
 
+def test_the_reel_that_trips_the_breaker_is_quarantined() -> None:
+    """A block still stops the run -- but the reel it happened on is recorded
+    and given up on first. Left pending, one reel tripped the breaker on
+    three days running, each time costing the rest of the day."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def challenged(url, page):
+            raise breaker.Blocked("challenge at " + url, "anon")
+        rig(tmp, download=challenged)
+        conn = db.connect()
+        try:
+            cli.fetch_urls(conn, [R.format("TRIP")])
+            assert False, "expected Blocked"
+        except breaker.Blocked:
+            pass
+        assert db.post_exhausted(conn, "TRIP")
+        assert "challenge" in conn.execute("SELECT error FROM posts WHERE shortcode='TRIP'").fetchone()[0]
+        assert cli.fetch_urls(conn, [R.format("TRIP")]) == (0, 1)     # not drawn again
+
+
 if __name__ == "__main__":
     test_processing_overlaps_and_whisper_is_serial()
     test_blocked_stops_at_once_and_in_flight_reels_finish()
@@ -191,4 +210,5 @@ if __name__ == "__main__":
     test_process_url_still_does_one_reel_end_to_end()
     test_redirected_url_is_done_once_its_reel_is()
     test_restricted_reels_never_trip_and_are_given_up_at_once()
+    test_the_reel_that_trips_the_breaker_is_quarantined()
     print("pipeline checks passed")

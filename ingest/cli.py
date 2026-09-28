@@ -64,7 +64,14 @@ def fetch_one(conn, url: str, page, ts: str) -> tuple[str, tuple | None]:
     say(f"-> {url}")
     try:
         return "ok", fetch.download(url, page)
-    except breaker.Blocked:
+    except breaker.Blocked as e:
+        # Still stops the run -- but this reel is recorded and given up on
+        # first. Left pending, it is drawn again the next day, and one reel
+        # did trip the breaker three days running (DdrisPchHfo, Sep 25-27).
+        # If the block was real, losing one reel is nothing.
+        sc = fetch.parse_shortcode(url) or url
+        _record_fetch_failure(conn, url, ts, e)
+        db.exhaust(conn, sc)
         raise
     except reelpage.ReelUnavailable as e:
         _record_fetch_failure(conn, url, ts, e)

@@ -23,6 +23,7 @@ __pycache__/
 demo*.json
 batch.log
 collect-debug*.png
+reel-debug*.png
 urls-test-*.txt
 
 # macOS

@@ -69,6 +69,11 @@ def test_classify() -> None:
     assert c(REEL, "our age-restricted bar menu", has_post=True) == "ok"
     # a challenge outranks a post object that happens to be present
     assert c("https://www.instagram.com/challenge/", "", has_post=True) == "challenge"
+    assert c(REEL, "", has_post=True, status=429) == "challenge"
+    # ...but challenge *wording* on a page that has the post is a caption or a
+    # comment, not a challenge page (the breaker tripped on one reel 3 days running)
+    assert c(REEL, "Great tacos, will try again later!", has_post=True) == "ok"
+    assert c(REEL, "this sauce looks suspicious lol", has_post=True) == "ok"
 
 
 class FakeCtx:
