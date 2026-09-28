@@ -655,9 +655,20 @@ pushes it to GitHub's `main`:
    merge_names.py`), then runs the site repo's own build steps, with the
    logo palette refreshed (`build_all.py --palette`).
 4. Opens `site/demo.html#selftest` in headless Chromium, served over HTTP
-   as Replit serves it (`ingest site-selftest`), and **pushes only if it
-   passes**. Any failure leaves GitHub as it was and says why in
-   `scheduled.log`; the build's own output is in `../nomnom-publish.build.log`.
+   as Replit serves it (`ingest site-selftest`); nothing goes further unless
+   it passes.
+5. Loads the card text into Supabase. Since 2026-09-25 the live page does
+   not ship quotes, dishes and prices; it asks Postgres per place
+   (`place_get`), so a pushed place that is not loaded would appear without
+   them. The site repo's own loader writes the load as **one transaction**
+   (`supabase/seed_from_index.py --sql`, applied with `psql`): all of it or
+   none, and verdicts creators published from the dashboard are carried
+   across it. Needs `SUPABASE_DB_URL` in `.env` (Supabase dashboard ->
+   Connect -> Session pooler URI) and `brew install libpq`. **No load, no
+   push.**
+6. Commits and pushes. Any failure leaves GitHub as it was and says why in
+   `scheduled.log`; the build's output is in `../nomnom-publish.build.log`,
+   the load's in `../nomnom-publish.seed.log`.
 
 **What is left for you: in Replit, open the Git pane, Pull, then Publish.**
 It works from any browser, including a phone. Pull first: publishing
@@ -691,8 +702,8 @@ one: `export_db.py` reads it without complaint and quietly publishes a
 smaller dataset.
 
 Deliberately not automated: Replit's Publish (a person should look before a
-public page changes), and seeding Supabase (it puts a service-role key on
-the ingesting machine).
+public page changes). Loading Supabase is automated (step 5), which does put
+a database credential on this machine -- in `.env`, never committed.
 
 ## Moving to another machine
 

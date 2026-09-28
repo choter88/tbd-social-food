@@ -87,10 +87,33 @@ if ! VERDICT=$(ingest site-selftest "$SITE/site"); then
 fi
 echo "site: $VERDICT"
 
-# 5. Commit and push, if anything changed.
+# 5. Anything to publish?
 if [ -z "$(git -C "$SITE" status --porcelain)" ]; then
   echo "site: nothing new to publish"; return 0
 fi
+# 6. Load the cards into Supabase first. Since 2026-09-25 a build with
+# backend config does not ship card text (quotes, dishes, prices): the page
+# asks Postgres per place (place_get). A pushed index whose places are not
+# loaded would publish them without their text -- so no load, no push.
+# One transaction (seed_from_index.py --sql): all of it or none, and the
+# verdicts creators published from the dashboard are carried across it.
+if grep -q "supabase\.co" "$SITE/site/app.js"; then
+  PSQL=$(command -v psql || echo /opt/homebrew/opt/libpq/bin/psql)
+  DB_URL=$(python -c "from dotenv import dotenv_values; print(dotenv_values('.env').get('SUPABASE_DB_URL') or '')")
+  if [ -z "$DB_URL" ] || [ ! -x "$PSQL" ]; then
+    echo "site: this build serves card text from Supabase, and there is no SUPABASE_DB_URL in .env (or no psql) to load it — not pushing, or the new places would publish without their text"
+    return 1
+  fi
+  SEED=$(mktemp -t seed)
+  if ! ( cd "$SITE" && python3 supabase/seed_from_index.py --sql "$SEED" ) > "$SITE.seed.log" 2>&1 \
+     || ! "$PSQL" "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$SEED" >> "$SITE.seed.log" 2>&1; then
+    echo "site: loading Supabase failed — one transaction, so nothing there changed; not pushing. Last lines ($SITE.seed.log):"
+    tail -4 "$SITE.seed.log"; rm -f "$SEED"; return 1
+  fi
+  rm -f "$SEED"
+  echo "site: Supabase loaded ($(grep -oE '[0-9]+ places, [0-9]+ clips' "$SITE.seed.log" | head -1))"
+fi
+
 git -C "$SITE" add -A
 if ! { git -C "$SITE" commit -q -m "data: nightly refresh $(date +%F)
 
