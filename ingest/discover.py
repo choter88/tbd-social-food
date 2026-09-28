@@ -123,6 +123,10 @@ SUBREDDITS = {
     "denver": "Denver", "atlanta": "Atlanta",
 }
 
+# Between pages in the notes read_pages builds -- and where parse splits
+# them when the findings for all of them do not fit in one answer.
+PAGE_SEP = "\n\n=====\n\n"
+
 BROWSER_PROFILE = Path(".pw-reddit")   # its own profile: no Instagram cookies
 PAGES_PER_ANGLE = 20
 PAGE_CHARS = 15000
@@ -219,7 +223,7 @@ def read_pages(urls: list[str], page) -> str:
             head += "INSTAGRAM LINKS ON THIS PAGE: " + ", ".join(handles) + "\n"
         notes.append(head + text[:PAGE_CHARS])
         print(f"  read {u[:60]} ({len(handles)} ig links)", file=sys.stderr)
-    return "\n\n=====\n\n".join(notes)
+    return PAGE_SEP.join(notes)
 
 
 def search(slug: str, angle: str, *, client=None) -> str:
@@ -276,23 +280,43 @@ PARSE_SYSTEM = (
 )
 
 
-def parse(notes: str, *, client=None) -> list[dict]:
-    """Notes -> cleaned findings, via a structured-output call."""
-    client = client or anthropic.Anthropic()
+def _parse_once(notes: str, client) -> list[dict] | None:
+    """One structured-output call. None if the answer was cut off."""
     resp = client.messages.create(
         model=model_id(), max_tokens=16000, system=PARSE_SYSTEM,
         messages=[{"role": "user", "content": notes or "(no notes)"}],
         output_config={"format": {"type": "json_schema", "schema": FINDINGS_SCHEMA},
                        "effort": "low"})
-    data = json.loads(next(b.text for b in resp.content if b.type == "text"))
+    if resp.stop_reason == "max_tokens":
+        return None
+    return json.loads(next(b.text for b in resp.content if b.type == "text"))["findings"]
+
+
+def parse(notes: str, *, client=None) -> list[dict]:
+    """Notes -> cleaned findings, via a structured-output call.
+
+    A busy metro's pages can name more accounts than one answer holds: the
+    JSON came back cut off and Phoenix, Chicago and Nashville died on it
+    (2026-09-27). A cut-off answer is thrown away and the notes are split
+    in half at a page boundary, each half parsed the same way -- so any
+    number of pages works, and nothing is guessed from a partial answer.
+    """
+    client = client or anthropic.Anthropic()
+    found = _parse_once(notes, client)
+    if found is None:
+        pages = (notes or "").split(PAGE_SEP)
+        if len(pages) < 2:
+            raise RuntimeError("one page's findings overflow a whole answer")
+        mid = len(pages) // 2
+        found = (parse(PAGE_SEP.join(pages[:mid]), client=client)
+                 + parse(PAGE_SEP.join(pages[mid:]), client=client))
     out, seen = [], set()
-    for f in data["findings"]:
+    for f in found:
         c = clean_finding(f)
         if c and (c["handle"], c["url"]) not in seen:
             seen.add((c["handle"], c["url"]))
             out.append(c)
     return out
-
 
 PREFILTER_SCHEMA = {
     "type": "object",

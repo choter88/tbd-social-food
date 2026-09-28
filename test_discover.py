@@ -3,7 +3,10 @@
 Run with: python test_discover.py
 """
 
-from ingest.discover import CITIES, city_name, clean_finding, ig_handles, passes
+import json
+
+from ingest.discover import (CITIES, PAGE_SEP, city_name, clean_finding, ig_handles,
+                             parse, passes)
 
 
 def test_cities() -> None:
@@ -48,7 +51,48 @@ def test_passes() -> None:
     assert not passes({**v, "city_match": False})
 
 
+class _Resp:
+    def __init__(self, text, stop):
+        self.content = [type("B", (), {"type": "text", "text": text})()]
+        self.stop_reason = stop
+
+
+class _Client:
+    """Answers truncated whenever the notes hold more than `fits` pages --
+    what a busy metro's press angle did to Phoenix, Chicago and Nashville."""
+    def __init__(self, fits):
+        self.fits, self.calls = fits, []
+        self.messages = self
+
+    def create(self, **kw):
+        notes = kw["messages"][0]["content"]
+        pages = notes.split(PAGE_SEP)
+        self.calls.append(len(pages))
+        if len(pages) > self.fits:
+            return _Resp('{"findings": [{"handle": "cut", "url": "https://x', "max_tokens")
+        found = [{"handle": pg.split("\n")[0].split("/")[-1], "url": pg.split("\n")[0][5:],
+                  "quote": None, "polarity": "recommended"} for pg in pages]
+        found.append({"handle": "everywhere", "url": "https://same.example/", "quote": None,
+                      "polarity": "recommended"})           # on every page: kept once
+        return _Resp(json.dumps({"findings": found}), "end_turn")
+
+
+def test_parse_splits_a_truncated_answer() -> None:
+    notes = PAGE_SEP.join(f"URL: https://p.example/h{i}\nsome text" for i in range(8))
+    c = _Client(fits=2)
+    out = parse(notes, client=c)
+    assert sorted(f["handle"] for f in out) == sorted([f"h{i}" for i in range(8)] + ["everywhere"])
+    assert c.calls == [8, 4, 2, 2, 4, 2, 2], c.calls          # halved at page boundaries until it fits
+    one = _Client(fits=0)                                      # a single page that cannot fit
+    try:
+        parse("URL: https://p.example/h0\ntext", client=one)
+        assert False, "expected an error"
+    except RuntimeError as e:
+        assert "one page" in str(e)
+
+
 if __name__ == "__main__":
+    test_parse_splits_a_truncated_answer()
     test_cities()
     test_clean_finding()
     test_ig_handles()
