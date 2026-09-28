@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.reelingest.discover</string>
+
+    <!-- One-off: creator discovery's profile sittings (discover-sitting.sh).
+         Runs once when bootstrapped, and again at login if the machine
+         restarts mid-way (it resumes). The script removes this file from
+         ~/Library/LaunchAgents when it finishes, so it does not run again.
+         Direct, not via Terminal: the account browser already has its own
+         session, so no Safari cookies are read. -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>/Users/choclaw/tbd-social-food/discover-sitting.sh</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/choclaw/tbd-social-food</string>
+    <key>StandardOutPath</key>
+    <string>/Users/choclaw/tbd-social-food/scheduled.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/choclaw/tbd-social-food/scheduled.log</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+</dict>
+</plist>
