@@ -368,7 +368,7 @@ ingest keep austin h1 h2 ...  # -> creators.txt (# austin section), media/avatar
 ```
 
 Metros: `portland seattle austin miami new-orleans nyc boston chicago phoenix
-minneapolis nashville philadelphia dc`.
+minneapolis nashville philadelphia dc denver atlanta`.
 
 `discover` opens a visible Chromium of its own (`.pw-reddit/`, no Instagram
 login) to read the pages the search found and to run Reddit's search --

@@ -50,6 +50,8 @@ CITIES = {
     "nashville": "Nashville",
     "philadelphia": "Philadelphia",
     "dc": "Washington, DC",
+    "denver": "Denver, Colorado",
+    "atlanta": "Atlanta, Georgia",
 }
 
 HANDLE_RE = re.compile(r"^[a-z0-9._]{1,30}$")
