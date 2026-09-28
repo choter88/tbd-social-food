@@ -956,6 +956,46 @@ def cmd_score(conn, city: str) -> None:
           f"tick keepers, then run the `ingest keep` command it composes")
 
 
+def fill_site_logos(conn, roster: Path, logos: Path,
+                    avatars: Path = Path("media/avatars")) -> tuple[list[str], list[str]]:
+    """Give each site creator without a logo their profile photo.
+
+    The site will not render a creator without src/logos/<handle>.*, and
+    site-publish.sh holds such a creator back rather than fail the build --
+    which, for a batch of newly discovered creators, would keep every one of
+    them off the site until someone added files by hand. Discovery already
+    saved each one's avatar (media/avatars/<handle>.jpg, or the creators
+    row's avatar_path). A logo already there, hand-made or not, is never
+    replaced. Returns (handles given a logo, handles still without one).
+    """
+    copied, missing = [], []
+    for line in roster.read_text().splitlines():
+        h = line.strip().split()[0] if line.strip() else ""
+        if not h or h.startswith("#"):
+            continue
+        if any(logos.glob(f"{h}.*")):
+            continue
+        row = conn.execute("SELECT avatar_path FROM creators WHERE handle = ?", (h,)).fetchone()
+        src = next((q for q in ([Path(row[0])] if row and row[0] else []) + [avatars / f"{h}.jpg"]
+                    if q.exists()), None)
+        if src:
+            shutil.copyfile(src, logos / f"{h}.jpg")
+            copied.append(h)
+        else:
+            missing.append(h)
+    return copied, missing
+
+
+def top_ranked(conn, city: str, n: int) -> list[str]:
+    """The n best 'ranked' candidates for a metro, in the review sheet's
+    order (score.rank_key: endorsements, then disclosure rate, then
+    followers). Fewer if fewer cleared the filters -- never padded."""
+    from . import score
+    rows = [dict(r) for r in db.candidates(conn, city, "ranked")]
+    rows.sort(key=score.rank_key, reverse=True)
+    return [r["handle"] for r in rows[:n]]
+
+
 def cmd_keep(conn, city: str, handles: list[str], push: bool) -> None:
     """The review sheet's output: mark candidates kept, give them a creators
     row with city and avatar, and add them to creators.txt under a # <city>
@@ -2097,6 +2137,11 @@ def main() -> None:
     p.add_argument("--no-push", action="store_true",
                    help="update creators.txt but don't commit or push")
 
+    p = sub.add_parser("site-logos",
+                       help="give site creators without a logo their discovery avatar")
+    p.add_argument("roster", help="the site's creators.txt")
+    p.add_argument("logos", help="the site's src/logos directory")
+
     p = sub.add_parser("site-selftest",
                        help="serve a built site dir over HTTP and run its #selftest; "
                             "exit 1 unless it passes")
@@ -2157,7 +2202,10 @@ def main() -> None:
                        help="creator discovery stage 5: keep the ticked candidates "
                             "(the review sheet composes this command)")
     p.add_argument("city")
-    p.add_argument("handles", nargs="+")
+    p.add_argument("handles", nargs="*")
+    p.add_argument("--top", type=int, metavar="N",
+                   help="keep the N best ranked instead of naming them "
+                        "(the review sheet's order)")
     p.add_argument("--no-push", action="store_true",
                    help="update creators.txt but don't commit or push")
 
@@ -2206,6 +2254,10 @@ def main() -> None:
             cmd_add(conn, args.handles, not args.no_push)
         elif args.cmd == "run":
             cmd_run(conn, args.from_file, args.urls, args.browser)
+        elif args.cmd == "site-logos":
+            copied, missing = fill_site_logos(conn, Path(args.roster), Path(args.logos))
+            if copied:
+                print(f"logos from avatars: {' '.join(copied)}")
         elif args.cmd == "site-selftest":
             from . import sitecheck
             ok, line = sitecheck.selftest(Path(args.dir), args.timeout)
@@ -2223,6 +2275,12 @@ def main() -> None:
         elif args.cmd == "score":
             cmd_score(conn, args.city)
         elif args.cmd == "keep":
-            cmd_keep(conn, args.city, args.handles, not args.no_push)
+            handles = (top_ranked(conn, args.city, args.top) if args.top
+                       else args.handles)
+            if not handles:
+                raise SystemExit(f"[{args.city}] nothing to keep"
+                                 + (" -- no ranked candidates" if args.top else
+                                    " -- name handles or pass --top N"))
+            cmd_keep(conn, args.city, handles, not args.no_push)
     finally:
         conn.close()

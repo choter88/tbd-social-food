@@ -75,6 +75,12 @@ done
 
 echo "--- discover: scoring ---"
 for c in $CITIES; do ingest score "$c"; done
+# Each metro's top N by the review sheet's rank, straight into creators.txt
+# (committed and pushed) -- no hand review, by choice (2026-09-27).
+echo "--- discover: keeping each metro's top ${DISCOVER_KEEP:-10} ---"
+for c in $CITIES; do
+  ingest keep "$c" --top "${DISCOVER_KEEP:-10}" || echo "discover: nothing kept for $c"
+done
 echo "=== $(date '+%F %T') discover sitting done: review-<city>.html written ==="
 rm -rf "$LOCK"; trap - EXIT
 # Hand the account's browser back to the daily run.
