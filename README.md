@@ -370,6 +370,27 @@ ingest keep austin h1 h2 ...  # -> creators.txt (# austin section), media/avatar
 Metros: `portland seattle austin miami new-orleans nyc boston chicago phoenix
 minneapolis nashville philadelphia dc denver atlanta`.
 
+Unattended, for several metros at once: run `ingest discover <metro>` for
+each (no Instagram; ~11 minutes a metro), then start the sittings:
+
+```bash
+cp com.reelingest.discover.plist ~/Library/LaunchAgents/
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelingest.discover.plist
+```
+
+`discover-sitting.sh` holds the ingest lock (the profiles open in the
+account's browser, which `ingest run` also uses, so the daily run stands
+aside), fetches profiles in person hours only, then scores every metro and
+keeps each one's top `DISCOVER_KEEP` (default 10) with `ingest keep <metro>
+--top N` -- the review sheet's order, no hand review. Then it releases the
+lock, kickstarts the daily run (which picks up the new creators), and
+removes its own plist. Metros: `DISCOVER_CITIES`. It stops for good on a
+block, or on a daytime pass that fetches nothing.
+
+A kept creator's profile photo becomes their site logo automatically
+(`ingest site-logos`, run by `site-publish.sh`), so new creators are not
+held back from the site for want of one.
+
 `discover` opens a visible Chromium of its own (`.pw-reddit/`, no Instagram
 login) to read the pages the search found and to run Reddit's search --
 Reddit blocks crawlers and plain HTTP clients, but serves a real browser.
