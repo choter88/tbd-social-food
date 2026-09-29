@@ -1189,12 +1189,20 @@ def next_chunk(pool: list[str], just_found: list[str], n: int) -> list[str]:
     So: up to half from what this bout just turned up, the rest from the
     backlog. Never returns a duplicate, so the caller can drain `pool` by
     membership.
+
+    The backlog half is roughly newest first: drawn at random from the
+    newest slice of the pool (by the media id each shortcode encodes), not
+    from all of it -- fresh reels matter more than a catalog's old ones, and
+    the randomness inside the slice keeps it from being a strict, crawler-
+    like sequence.
     """
     fresh = [u for u in dict.fromkeys(just_found) if u in set(pool)]
     chunk = random.sample(fresh, min(len(fresh), n // 2))
     taken = set(chunk)
     rest = [u for u in dict.fromkeys(pool) if u not in taken]
-    chunk += random.sample(rest, min(n - len(chunk), len(rest)))
+    k = min(n - len(chunk), len(rest))
+    rest.sort(key=lambda u: fetch.media_pk(fetch.parse_shortcode(u)), reverse=True)
+    chunk += random.sample(rest[:max(4 * k, 40)], k)
     random.shuffle(chunk)
     return chunk
 

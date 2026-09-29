@@ -20,6 +20,27 @@ MEDIA_DIR = Path("media")
 _SHORTCODE_RE = re.compile(r"instagram\.com/(?:reel|reels|p)/([A-Za-z0-9_-]+)")
 
 
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+
+def media_pk(shortcode: str | None) -> int:
+    """The numeric media id a shortcode encodes (base 64, most significant
+    first); 0 for none. Ids grow with time, so this orders reels by when
+    they were posted without fetching them. A private post's code is the id
+    plus 28 more characters, which are dropped."""
+    if not shortcode:
+        return 0
+    if len(shortcode) > 28:
+        shortcode = shortcode[:-28]
+    n = 0
+    for ch in shortcode:
+        i = _B64.find(ch)
+        if i < 0:
+            return 0
+        n = n * 64 + i
+    return n
+
+
 def parse_shortcode(url: str) -> str | None:
     """Shortcode from the URL without a network call — used for the batch
     skip-if-already-ingested check. Returns None for nonstandard URLs
