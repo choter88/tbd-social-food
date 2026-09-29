@@ -142,6 +142,27 @@ def test_dismiss_signup_clicks_the_x() -> None:
         b.close()
 
 
+# A 1x1 JPEG: stands in for the 150px profile photo a logged-out profile
+# page shows in its header (img alt "<handle>'s profile picture").
+PIXEL = ("data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////"
+         "////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QA"
+         "FBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=")
+
+
+def test_avatar_from_page() -> None:
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(headless=True)
+        page = b.new_page()
+        page.set_content(f'''<header><img alt="garetheats's profile picture" src="{PIXEL}">
+            <img alt="garetheats's highlight story picture" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></header>''')
+        data = reelpage.avatar_from_page(page, "garetheats", wait_ms=500)
+        assert data and data[:2] == b"\xff\xd8", data[:4]           # the profile photo, a JPEG
+        page.set_content("<header><p>no photo on this profile</p></header>")
+        assert reelpage.avatar_from_page(page, "garetheats", wait_ms=300) is None
+        b.close()
+
+
 if __name__ == "__main__":
     test_to_meta()
     test_pick_video()
@@ -150,4 +171,5 @@ if __name__ == "__main__":
     test_ensure_logged_out()
     test_fetch_reel_checks_before_loading()
     test_dismiss_signup_clicks_the_x()
+    test_avatar_from_page()
     print("reelpage checks passed")

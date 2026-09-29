@@ -274,3 +274,38 @@ def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple
     except Exception as e:
         raise ReelUnavailable("unknown", f"in-page download failed: {e}") from None
     return post, base64.b64decode(b64)
+
+
+def avatar_from_page(page, handle: str, wait_ms: int = 5000) -> bytes | None:
+    """The profile photo on a loaded, logged-out profile page, or None.
+
+    The header's <img alt="<handle>'s profile picture"> is 150px -- the same
+    as 14 of the site's hand-added logos, and more than the 88px the app ever
+    draws an avatar at. (og:image is only 100px.) Downloaded inside the
+    page, like reel videos: the request is the browser's own.
+    """
+    img = page.locator(f'img[alt="{handle}\'s profile picture"]').first
+    try:
+        img.wait_for(state="attached", timeout=wait_ms)
+    except Exception:
+        return None
+    src = img.get_attribute("src")
+    if not src:
+        return None
+    try:
+        return base64.b64decode(page.evaluate(_DOWNLOAD_JS, src))
+    except Exception:
+        return None
+
+
+def fetch_avatar(page, handle: str) -> bytes | None:
+    """Open https://www.instagram.com/<handle>/ logged out and return the
+    profile photo (see avatar_from_page). Raises Blocked on a login wall or
+    challenge, like a reel page; None for a missing or photo-less profile."""
+    ensure_logged_out(page.context)
+    resp = page.goto(f"https://www.instagram.com/{handle}/", wait_until="load")
+    page.wait_for_timeout(1500)
+    path = urlparse(page.url).path
+    if "/challenge" in path or (resp and resp.status == 429) or path.startswith("/accounts/login"):
+        raise Blocked(f"profile page for @{handle}: {page.url} (HTTP {resp.status if resp else None})", "anon")
+    return avatar_from_page(page, handle)

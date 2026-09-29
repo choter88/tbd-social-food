@@ -986,6 +986,37 @@ def fill_site_logos(conn, roster: Path, logos: Path,
     return copied, missing
 
 
+def fetch_avatars(handles: list[str], dest: Path = Path("media/avatars"),
+                  force: bool = False) -> dict[str, str]:
+    """Save each handle's public profile photo to media/avatars/<h>.jpg,
+    from its profile page in the logged-out browser -- the account is not
+    involved. For creators who never went through discovery, which is where
+    avatars otherwise come from. Returns {handle: saved|exists|none|...}."""
+    dest.mkdir(parents=True, exist_ok=True)
+    out = {h: "exists" for h in handles if not force and (dest / f"{h}.jpg").exists()}
+    todo = [h for h in handles if h not in out]
+    if not todo:
+        return out
+    try:
+        with reelpage.anon_page() as page:
+            for i, h in enumerate(todo):
+                if i:
+                    time.sleep(pace.jitter(5, 12))
+                try:
+                    data = reelpage.fetch_avatar(page, h)
+                except breaker.Blocked as e:
+                    breaker.trip(str(e))
+                    out[h] = f"blocked ({e})"
+                    break
+                if data:
+                    (dest / f"{h}.jpg").write_bytes(data)
+                out[h] = "saved" if data else "none (no such profile, or no photo)"
+    except Exception as e:  # the browser itself (e.g. its profile in use)
+        for h in todo:
+            out.setdefault(h, f"error ({str(e).splitlines()[0][:80]})")
+    return out
+
+
 def top_ranked(conn, city: str, n: int) -> list[str]:
     """The n best 'ranked' candidates for a metro, in the review sheet's
     order (score.rank_key: endorsements, then disclosure rate, then
@@ -2141,6 +2172,14 @@ def main() -> None:
                        help="give site creators without a logo their discovery avatar")
     p.add_argument("roster", help="the site's creators.txt")
     p.add_argument("logos", help="the site's src/logos directory")
+    p.add_argument("--fetch", action="store_true",
+                   help="fetch profile photos (logged-out browser) for any still missing")
+
+    p = sub.add_parser("avatars",
+                       help="save creators' public profile photos to media/avatars/ "
+                            "(logged-out browser)")
+    p.add_argument("handles", nargs="+")
+    p.add_argument("--force", action="store_true", help="refetch ones already saved")
 
     p = sub.add_parser("site-selftest",
                        help="serve a built site dir over HTTP and run its #selftest; "
@@ -2256,8 +2295,17 @@ def main() -> None:
             cmd_run(conn, args.from_file, args.urls, args.browser)
         elif args.cmd == "site-logos":
             copied, missing = fill_site_logos(conn, Path(args.roster), Path(args.logos))
+            if missing and args.fetch:
+                got = fetch_avatars(missing)
+                print("profile photos fetched: " + ", ".join(f"{h} {r}" for h, r in got.items()))
+                more, missing = fill_site_logos(conn, Path(args.roster), Path(args.logos))
+                copied += more
             if copied:
                 print(f"logos from avatars: {' '.join(copied)}")
+        elif args.cmd == "avatars":
+            for h, result in fetch_avatars([h.lstrip("@") for h in args.handles],
+                                           force=args.force).items():
+                print(f"@{h}: {result}")
         elif args.cmd == "site-selftest":
             from . import sitecheck
             ok, line = sitecheck.selftest(Path(args.dir), args.timeout)

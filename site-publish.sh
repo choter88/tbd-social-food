@@ -42,11 +42,11 @@ fi
 mv "$TMP/demo.json" "$TMP/places.tsv" "$SITE/src/"
 # The roster says "has enough on the map to show". A creator also needs a
 # logo to render, and the build refuses one without -- which would hold
-# back everyone's data for one missing photo. A discovered creator's
-# profile photo fills in (never over an existing logo); anyone still
-# without one waits here, named in the log, until src/logos/<handle>.jpg
-# exists.
-ingest site-logos "$TMP/creators.txt" "$SITE/src/logos" | sed 's/^/site: /'
+# back everyone's data for one missing photo. The creator's profile photo
+# fills in (never over an existing logo): discovery's, or else fetched from
+# their public profile in the logged-out browser (--fetch). Anyone still
+# without one waits here, named in the log.
+ingest site-logos --fetch "$TMP/creators.txt" "$SITE/src/logos" | sed 's/^/site: /'
 HELD=""
 while IFS= read -r line; do
   h="${line%% *}"
