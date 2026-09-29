@@ -37,6 +37,9 @@ def rig(tmp: str, download=None):
     """Point every external stage at a fake. Returns the trackers."""
     os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
     os.environ["BATCH_SLEEP_MIN"] = os.environ["BATCH_SLEEP_MAX"] = "0"
+    # made-up codes like "c0" decode to 2011: without this the age cutoff
+    # (tested on its own below) would skip every fixture reel
+    os.environ["MAX_REEL_AGE_YEARS"] = "0"
     media = Path(tmp)
     t_whisper, t_extract, fetched = Tracker(), Tracker(), []
 
@@ -203,6 +206,23 @@ def test_the_reel_that_trips_the_breaker_is_quarantined() -> None:
         assert cli.fetch_urls(conn, [R.format("TRIP")]) == (0, 1)     # not drawn again
 
 
+def test_reels_over_the_age_limit_are_not_processed() -> None:
+    """Posted more than MAX_REEL_AGE_YEARS ago (by the date the shortcode
+    encodes): skipped, never downloaded -- in the queue and in fetch_urls."""
+    import sys
+    sys.path.insert(0, ".")
+    from test_newest_first import code_at
+    with tempfile.TemporaryDirectory() as tmp:
+        _, _, fetched, _ = rig(tmp)
+        os.environ["MAX_REEL_AGE_YEARS"] = "3"
+        conn = db.connect()
+        old, new = R.format(code_at("2020-01-01")), R.format(code_at("2026-01-01"))
+        assert cli.fetch_urls(conn, [old, new]) == (1, 1)
+        assert fetched == [fetch.parse_shortcode(new)]              # the old one never loaded
+        f = Path(tmp) / "q.txt"; f.write_text(old + "\n" + R.format(code_at("2026-02-01")) + "\n")
+        assert cli.pending_urls(conn, str(f)) == [R.format(code_at("2026-02-01"))]
+
+
 if __name__ == "__main__":
     test_processing_overlaps_and_whisper_is_serial()
     test_blocked_stops_at_once_and_in_flight_reels_finish()
@@ -211,4 +231,5 @@ if __name__ == "__main__":
     test_redirected_url_is_done_once_its_reel_is()
     test_restricted_reels_never_trip_and_are_given_up_at_once()
     test_the_reel_that_trips_the_breaker_is_quarantined()
+    test_reels_over_the_age_limit_are_not_processed()
     print("pipeline checks passed")

@@ -10,6 +10,7 @@ overlay, never spoken or captioned.
 
 import re
 import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import reelpage
@@ -39,6 +40,20 @@ def media_pk(shortcode: str | None) -> int:
             return 0
         n = n * 64 + i
     return n
+
+
+# Instagram media ids keep milliseconds since this moment (2011-08-24) in
+# their high bits -- the rest is a shard and a sequence number.
+_IG_EPOCH_MS = 1314220021721
+
+
+def posted_at(shortcode: str | None) -> datetime | None:
+    """When a reel was posted, from its shortcode alone (UTC), or None.
+    Checked against real reels to the day."""
+    pk = media_pk(shortcode)
+    if not pk:
+        return None
+    return datetime.fromtimestamp(((pk >> 23) + _IG_EPOCH_MS) / 1000, timezone.utc)
 
 
 def parse_shortcode(url: str) -> str | None:

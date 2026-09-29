@@ -42,7 +42,33 @@ def test_backlog_draws_from_the_newest() -> None:
     assert next_chunk(["https://www.instagram.com/share/x"], [], 10) == ["https://www.instagram.com/share/x"]
 
 
+IG_EPOCH_MS = 1314220021721
+
+
+def code_at(when: str) -> str:
+    """A shortcode for a reel posted at ISO date `when`."""
+    from datetime import datetime, timezone
+    ms = int(datetime.fromisoformat(when).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    return code((ms - IG_EPOCH_MS) << 23)
+
+
+def test_posted_at_and_age_cutoff() -> None:
+    import os
+    from datetime import date
+    from ingest import cli
+    assert fetch.posted_at("DdRdwzPuqlV").date() == date(2026, 9, 14)   # its real taken_at
+    assert fetch.posted_at(None) is None
+    old, new = R.format(code_at("2021-06-01")), R.format(code_at("2025-06-01"))
+    os.environ["MAX_REEL_AGE_YEARS"] = "3"
+    assert cli.too_old(old) and not cli.too_old(new)
+    assert not cli.too_old("https://www.instagram.com/share/x")         # unknown age: kept
+    os.environ["MAX_REEL_AGE_YEARS"] = "0"                               # 0 turns it off
+    assert not cli.too_old(old)
+    os.environ["MAX_REEL_AGE_YEARS"] = "3"
+
+
 if __name__ == "__main__":
     test_media_pk()
     test_backlog_draws_from_the_newest()
+    test_posted_at_and_age_cutoff()
     print("newest-first checks passed")

@@ -15,7 +15,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -182,6 +182,15 @@ def run_extraction(conn, post_id: int, caption, transcript, frames,
     say(f"{tag}ok: {summary or 'no restaurant identified'}")
 
 
+def too_old(url: str) -> bool:
+    """Posted more than MAX_REEL_AGE_YEARS ago (default 3; 0 turns it off),
+    by the date its shortcode encodes -- known before fetching anything.
+    A link with no shortcode has no known age and is kept."""
+    years = float(os.environ.get("MAX_REEL_AGE_YEARS", "3"))
+    when = fetch.posted_at(fetch.parse_shortcode(url)) if years > 0 else None
+    return bool(when) and when < datetime.now(timezone.utc) - timedelta(days=365.25 * years)
+
+
 def url_done(conn, url: str, sc: str | None) -> bool:
     """This URL's reel is ingested -- by its own shortcode, or under the one
     an alias link redirected to (see db.url_ok)."""
@@ -214,7 +223,8 @@ def fetch_urls(conn, urls: list[str], force: bool = False) -> tuple[int, int]:
     skipped = 0
     for url in urls:
         sc = fetch.parse_shortcode(url)
-        if not force and (url_done(conn, url, sc) or (sc and db.post_exhausted(conn, sc))):
+        if not force and (url_done(conn, url, sc) or (sc and db.post_exhausted(conn, sc))
+                          or too_old(url)):
             skipped += 1
         else:
             todo.append(url)
@@ -296,7 +306,8 @@ def pending_urls(conn, path: str) -> list[str]:
     out, seen = [], set()
     for u in urls:
         sc = fetch.parse_shortcode(u)
-        if u in seen or url_done(conn, u, sc) or (sc and db.post_exhausted(conn, sc)):
+        if (u in seen or url_done(conn, u, sc) or (sc and db.post_exhausted(conn, sc))
+                or too_old(u)):
             continue
         seen.add(u)
         out.append(u)
