@@ -53,7 +53,7 @@ hungryinla
 eatswithedith
 cuisinewithdean
 thefoodromantic
-thestaceysun
+# thestaceysun  (dropped 2026-09-30: inactive since 2022, nothing mappable)
 hhorchatamami
 kristie.png
 oooh_my_bonnie
@@ -117,7 +117,7 @@ bestoflafood
 whatsupwithriverside
 aztec.ed
 theconfidencequeen__
-wandertonyofficial
+# wandertonyofficial  (dropped 2026-09-30: Trader Joe's product reviews, no restaurants)
 sophiasnacksnyc
 food.vince
 areweeatingyet
@@ -125,8 +125,8 @@ notorious_foodie
 sugarcoatedmasala
 adamwitt
 bennyhuntereats
-caloriecarnage
-chibbqking
+# caloriecarnage  (dropped 2026-09-30: chain treats and grocery items, never a location)
+# chibbqking  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 gourmetpigs
 letsfamilystyle
 orbeezy
@@ -142,7 +142,7 @@ atasteofkoko
 thehungrylonghorn
 relleatsworld
 afoodieinaustin
-finddeliciousfood
+# finddeliciousfood  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 gennysgrubclub
 # denver
 newdenizen
@@ -150,13 +150,13 @@ milehighandhungry
 mollydbu
 allysoneatsden
 mantonation
-foodles_denver
+# foodles_denver  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 biteswithbre
 denveater
 colorado_bites
-a_fat_guy_in_denver
+# a_fat_guy_in_denver  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 # miami
-miamifoodpug
+# miamifoodpug  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 miami_foodporn
 mr.eats305
 chatchowtv
@@ -178,9 +178,9 @@ newyorkturk
 eatingnyc
 # boston
 bostonfoodgram
-bostonbrunchguide
+# bostonbrunchguide  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 wannabestayathomedad
-bostonfoodies
+# bostonfoodies  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 sacha.eats
 whatdidyoueattodaysir
 bottomlyssbites
@@ -221,11 +221,11 @@ did_u_drool
 nashvillewithcaitlin
 nashvillenoshes
 nashvillehiddengems
-nashvillemade
+# nashvillemade  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 vonie_boo
 yournashvillefriend
 blonde_voyage_nashville
-wickedtasty
+# wickedtasty  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 the_moody_foody
 betheats
 # new-orleans
@@ -235,7 +235,7 @@ nola.eats
 geraldgruenig
 ianmcnultynola
 alexx_robinson
-nolabrunch
+# nolabrunch  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 thecmareeexperience
 letdatgirleat
 tamlovestoeat
@@ -248,7 +248,7 @@ servinglooksatl
 ohnikka
 gourmetangiie
 thebubblytalk
-atlbrunchspots
+# atlbrunchspots  (dropped 2026-09-30: dormant: almost nothing under 3 years old)
 roamilicious
 # minneapolis
 no.table.manners
