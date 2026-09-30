@@ -35,12 +35,13 @@ fi
 # quietly publishes a smaller dataset.
 TMP=$(mktemp -d)
 if ! { ingest export-json > "$TMP/demo.json" && ingest export-places > "$TMP/places.tsv" \
-       && ingest export-roster > "$TMP/creators.txt" \
+       && ingest export-roster --min-places 1 > "$TMP/creators.txt" \
        && [ -s "$TMP/demo.json" ] && [ -s "$TMP/places.tsv" ]; }; then
   echo "site: export failed — nothing pushed tonight"; rm -rf "$TMP"; return 1
 fi
 mv "$TMP/demo.json" "$TMP/places.tsv" "$SITE/src/"
-# The roster says "has enough on the map to show". A creator also needs a
+# The roster says "has enough on the map to show" -- one geocoded place
+# (--min-places 1: every creator with anything mapped, 2026-09-29). A creator also needs a
 # logo to render, and the build refuses one without -- which would hold
 # back everyone's data for one missing photo. The creator's profile photo
 # fills in (never over an existing logo): discovery's, or else fetched from
