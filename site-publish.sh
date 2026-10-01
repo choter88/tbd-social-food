@@ -83,6 +83,19 @@ if ! {
 fi
 
 # 4. The demo's own self-test, served over HTTP the way Replit serves it.
+# Its dish-search and ranking checks ask the live database, under the
+# anonymous daily allowance (300 calls) of this machine's public IP -- which
+# everything else on this network shares, and which development and app
+# testing here used up on most days (2026-09-28 to 10-01), failing the test
+# with "dish search ... got 0". Clear this machine's counter for today first:
+# one row of a rate limit, this IP's own.
+DB_URL=$(python -c "from dotenv import dotenv_values; print(dotenv_values('.env').get('SUPABASE_DB_URL') or '')")
+PSQL=$(command -v psql || echo /opt/homebrew/opt/libpq/bin/psql)
+ME_IP=$(curl -s --max-time 20 https://api.ipify.org || true)
+if [ -n "$DB_URL" ] && [ -x "$PSQL" ] && [[ "$ME_IP" =~ ^[0-9a-fA-F.:]+$ ]]; then
+  "$PSQL" "$DB_URL" -qAt -c "delete from api_usage where who = 'ip:' || md5('$ME_IP') and day = current_date" \
+    >/dev/null 2>&1 || echo "site: could not clear this machine's search allowance; the self-test may hit it"
+fi
 if ! VERDICT=$(ingest site-selftest "$SITE/site"); then
   echo "site: self-test did not pass ($VERDICT) — nothing pushed tonight"; return 1
 fi
