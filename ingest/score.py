@@ -66,6 +66,14 @@ Per caption (one entry per caption, i = its index):
 - disclosed: the caption carries an explicit disclosure marker: #ad, #sponsored, #gifted, #hosted, #invited, #partner, #pr, #collab, "paid partnership", "sponsored", "gifted", "hosted by", "invited by", "comped". A caption marked [PAID PARTNERSHIP LABEL] is disclosed.
 - local: the place in the caption is in the target metro (true when the caption names no place).
 
+Captions and bios may be in any language: read them in their own language,
+and count the local equivalents of the hosted and disclosure markers --
+e.g. Japanese PR, 提供, タイアップ, 招待; Korean 협찬, 광고, 제공, 초대;
+Chinese 合作, 業配, 邀請; Thai โฆษณา, ได้รับเชิญ; Spanish publicidad,
+colaboración pagada, invitación; French partenariat, collaboration
+commerciale, invité; Italian adv, collaborazione, ospite; Turkish reklam,
+işbirliği, davet.
+
 Judge only from the text given. Do not infer from the handle alone."""
 
 
