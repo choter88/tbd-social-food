@@ -52,6 +52,26 @@ CITIES = {
     "dc": "Washington, DC",
     "denver": "Denver, Colorado",
     "atlanta": "Atlanta, Georgia",
+    # International, first round (2026-10-01)
+    "tokyo": "Tokyo, Japan",
+    "seoul": "Seoul, South Korea",
+    "bangkok": "Bangkok, Thailand",
+    "taipei": "Taipei, Taiwan",
+    "mexico-city": "Mexico City, Mexico",
+    "paris": "Paris, France",
+    "rome": "Rome, Italy",
+    "barcelona": "Barcelona, Spain",
+    "istanbul": "Istanbul, Turkey",
+    "london": "London, United Kingdom",
+}
+
+# A metro whose press and creators mostly write in another language: its web
+# searches run in that language as well as English. English-speaking metros
+# are absent, and their prompts read exactly as before.
+CITY_LANGUAGE = {
+    "tokyo": "Japanese", "seoul": "Korean", "bangkok": "Thai",
+    "taipei": "Traditional Chinese", "mexico-city": "Spanish", "paris": "French",
+    "rome": "Italian", "barcelona": "Spanish and Catalan", "istanbul": "Turkish",
 }
 
 HANDLE_RE = re.compile(r"^[a-z0-9._]{1,30}$")
@@ -111,6 +131,21 @@ PAGE_PROMPTS = {
 }
 ANGLES = ("press", "reddit", "trust")
 
+LANGUAGE_CLAUSE = (
+    " Most of {city}'s food press and food creators write in {language}: run "
+    "searches in {language} as well as English (in {language}'s own script and "
+    "words for 'food Instagram', 'food influencer', 'gourmet blogger' and the "
+    "like), and include pages written in {language}.")
+
+
+def page_prompt(slug: str, angle: str) -> str:
+    """The web-search prompt for one metro and angle."""
+    prompt = PAGE_PROMPTS[angle].format(city=CITIES[slug])
+    if slug in CITY_LANGUAGE:
+        prompt += LANGUAGE_CLAUSE.format(city=CITIES[slug].split(",")[0],
+                                         language=CITY_LANGUAGE[slug])
+    return prompt
+
 # The metro's subreddit, for one search restricted to it. The sitewide
 # searches use the short city name and find these threads anyway; this is
 # the belt to that suspenders.
@@ -121,6 +156,9 @@ SUBREDDITS = {
     "minneapolis": "Minneapolis", "nashville": "nashville",
     "philadelphia": "philadelphia", "dc": "washingtondc",
     "denver": "Denver", "atlanta": "Atlanta",
+    "tokyo": "Tokyo", "seoul": "seoul", "bangkok": "Bangkok", "taipei": "taipei",
+    "mexico-city": "MexicoCity", "paris": "paris", "rome": "rome",
+    "barcelona": "Barcelona", "istanbul": "istanbul", "london": "london",
 }
 
 # Between pages in the notes read_pages builds -- and where parse splits
@@ -142,7 +180,7 @@ def find_pages(slug: str, angle: str, *, client=None) -> list[str]:
     client = client or anthropic.Anthropic()
     tools = [{"type": "web_search_20260209", "name": "web_search", "max_uses": 12}]
     messages = [{"role": "user",
-                 "content": PAGE_PROMPTS[angle].format(city=CITIES[slug])}]
+                 "content": page_prompt(slug, angle)}]
     # Server tools run a sampling loop capped at 10 iterations; past that the
     # turn pauses and is resumed by sending the same conversation back.
     for _ in range(MAX_PAUSES + 1):
