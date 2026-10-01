@@ -105,14 +105,19 @@ if grep -q "supabase\.co" "$SITE/site/app.js"; then
     echo "site: this build serves card text from Supabase, and there is no SUPABASE_DB_URL in .env (or no psql) to load it — not pushing, or the new places would publish without their text"
     return 1
   fi
-  SEED=$(mktemp -t seed)
-  if ! ( cd "$SITE" && python3 supabase/seed_from_index.py --sql "$SEED" ) > "$SITE.seed.log" 2>&1 \
-     || ! "$PSQL" "$DB_URL" -v ON_ERROR_STOP=1 -q -f "$SEED" >> "$SITE.seed.log" 2>&1; then
-    echo "site: loading Supabase failed — one transaction, so nothing there changed; not pushing. Last lines ($SITE.seed.log):"
-    tail -4 "$SITE.seed.log"; rm -f "$SEED"; return 1
+  # refresh_db.py is the site repo's own loader: the seed (places, clips,
+  # dishes) and then build/cards.json into place_cards -- the card text and
+  # the dish-search names the map asks for. Running only the seed, as this
+  # did until 2026-10-01, left place_cards at its Sep 26 state: 2,879 places
+  # with no quotes on their cards and invisible to dish search. Two
+  # transactions, places first; a failed card load still stops the push.
+  # Its psql comes from PATH, and Homebrew's libpq is keg-only.
+  if ! ( cd "$SITE" && PATH="$(dirname "$PSQL"):$PATH" SUPABASE_DB_URL="$DB_URL" \
+         python3 supabase/refresh_db.py ) > "$SITE.seed.log" 2>&1; then
+    echo "site: loading Supabase failed — not pushing. Last lines ($SITE.seed.log):"
+    tail -4 "$SITE.seed.log"; return 1
   fi
-  rm -f "$SEED"
-  echo "site: Supabase loaded ($(grep -oE '[0-9]+ places, [0-9]+ clips' "$SITE.seed.log" | head -1))"
+  echo "site: Supabase loaded ($(grep -oE '[0-9]+ places, [0-9]+ clips' "$SITE.seed.log" | head -1); $(grep -oE '[0-9]+ places loaded into place_cards' "$SITE.seed.log" | sed 's/ places loaded into place_cards/ cards/'))"
 fi
 
 git -C "$SITE" add -A
