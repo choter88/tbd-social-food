@@ -9,8 +9,12 @@ from ingest.discover import (CITIES, PAGE_SEP, city_name, clean_finding, ig_hand
                              parse, passes)
 
 
+INTERNATIONAL = ["tokyo", "seoul", "bangkok", "taipei", "mexico-city", "paris",
+                 "rome", "barcelona", "istanbul", "london"]
+
+
 def test_cities() -> None:
-    assert len(CITIES) == 15
+    assert len(CITIES) == 25
     assert CITIES["denver"] == "Denver, Colorado" and CITIES["atlanta"] == "Atlanta, Georgia"
     # every metro needs its subreddit too: Denver was added without one and
     # its discovery died with KeyError halfway through (2026-09-27)
@@ -22,6 +26,20 @@ def test_cities() -> None:
         assert False, "unknown slug accepted"
     except SystemExit as e:
         assert "austin" in str(e)
+
+
+def test_international_search_languages() -> None:
+    from ingest.discover import CITY_LANGUAGE, SUBREDDITS, page_prompt
+    for slug in INTERNATIONAL:
+        assert slug in CITIES and slug in SUBREDDITS, slug
+    # every non-English metro names its language, and its searches ask for it
+    assert CITY_LANGUAGE["tokyo"] == "Japanese" and CITY_LANGUAGE["mexico-city"] == "Spanish"
+    assert "london" not in CITY_LANGUAGE and "austin" not in CITY_LANGUAGE
+    for angle in ("press", "trust"):
+        p = page_prompt("tokyo", angle)
+        assert "Tokyo, Japan" in p and "Japanese" in p, p
+        # US metros read exactly as before: no language clause
+        assert "language" not in page_prompt("austin", angle)
 
 
 def test_clean_finding() -> None:
