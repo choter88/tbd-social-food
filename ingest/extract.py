@@ -14,6 +14,7 @@ model returns a list of mentions rather than a single restaurant.
 
 import base64
 import json
+import re
 import time
 import os
 from pathlib import Path
@@ -23,6 +24,13 @@ import anthropic
 DEFAULT_MODEL = "claude-haiku-4-5"
 
 _nullable_str = {"type": ["string", "null"]}
+# The API allows at most 16 union-typed (nullable) parameters per schema, and
+# the original fields use 12. The language layer's fields are plain strings
+# instead, "" meaning none; normalize() turns "" into None.
+_opt_str = {"type": "string"}
+LANGUAGE_FIELDS = ("restaurant_name_native", "cuisine", "notable_quote_en",
+                   "overall_verdict_en")
+ITEM_LANGUAGE_FIELDS = ("item_en", "verbatim_quote_en")
 
 # Marker vocabulary for evidence spans. The intensity markers (superlative,
 # imperative, travel_or_wait, return_intent, reaction, benchmark) justify the
@@ -36,11 +44,13 @@ ITEM_SCHEMA = {
     "type": "object",
     "properties": {
         "item": _nullable_str,
+        "item_en": _opt_str,
         "item_type": {"type": "string", "enum": ["dish", "drink", "venue"]},
         "stance": {"type": "string",
                    "enum": ["must_order", "recommended", "mentioned",
                             "mixed", "avoid"]},
         "verbatim_quote": _nullable_str,
+        "verbatim_quote_en": _opt_str,
         "evidence": {
             "type": "array",
             "items": {
@@ -58,21 +68,28 @@ ITEM_SCHEMA = {
         "actionable": {"type": "boolean"},
         "condition": _nullable_str,
     },
-    "required": ["item", "item_type", "stance", "verbatim_quote", "evidence",
-                 "price_if_stated", "named", "actionable", "condition"],
+    "required": ["item", "item_en", "item_type", "stance", "verbatim_quote",
+                 "verbatim_quote_en", "evidence", "price_if_stated", "named",
+                 "actionable", "condition"],
     "additionalProperties": False,
 }
 
 MENTION_SCHEMA = {
     "type": "object",
     "properties": {
+        # native before Latin: the model writes fields in schema order, and
+        # with Latin first it put "麺屋 猪一" in restaurant_name (2026-10-01)
+        "restaurant_name_native": _opt_str,
         "restaurant_name": _nullable_str,
+        "cuisine": _opt_str,
         "location_text": _nullable_str,
         "city": _nullable_str,
         "items": {"type": "array", "items": ITEM_SCHEMA},
         "overall_verdict": _nullable_str,
+        "overall_verdict_en": _opt_str,
         "rating_if_stated": _nullable_str,
         "notable_quote": _nullable_str,
+        "notable_quote_en": _opt_str,
         "location_source": {"type": "string",
                             "enum": ["caption", "audio", "video", "none"]},
         "name_source": {"type": "string",
@@ -85,10 +102,11 @@ MENTION_SCHEMA = {
         "confidence": {"type": "number"},
     },
     "required": [
-        "restaurant_name", "location_text", "city", "items", "overall_verdict",
-        "rating_if_stated", "notable_quote", "location_source", "name_source",
-        "recommendation", "total_price_if_stated", "mention_type", "rank",
-        "confidence",
+        "restaurant_name", "restaurant_name_native", "cuisine", "location_text",
+        "city", "items", "overall_verdict", "overall_verdict_en",
+        "rating_if_stated", "notable_quote", "notable_quote_en", "location_source",
+        "name_source", "recommendation", "total_price_if_stated", "mention_type",
+        "rank", "confidence",
     ],
     "additionalProperties": False,
 }
@@ -122,18 +140,38 @@ in one reel ("roundup") — return one mentions entry per restaurant named. A
 reel that names no restaurant (music only, off-topic) returns an empty
 mentions list.
 
+Language: creators speak and write in many languages. Quotes, evidence
+spans and verdicts stay in the creator's own words and language, exactly as
+the rules below say -- never translate them in place. Every field ending in
+_en is the English translation of the field it follows: a faithful, natural
+translation of exactly those words, or "" (empty) when the original is
+already in English or is itself null. restaurant_name_native, cuisine and
+item_en likewise take "" for none. The user message names the spoken language
+when it is known.
+
 Per-mention rules:
 - restaurant_name: the proper name of the specific restaurant or vendor
   (e.g. "Loli Farms"), or null. A cuisine or dish description ("Peruvian
   Rotisserie Chicken") is NOT a name — if no proper name appears anywhere,
   use null. The audio transcription garbles proper names, so when on-screen
-  text and the transcript disagree, trust the on-screen spelling.
+  text and the transcript disagree, trust the on-screen spelling. ALWAYS in
+  Latin letters, never kana, hangul, hanzi, Thai or any other script: the name as the restaurant itself writes it in Latin
+  script (sign, menu, its Instagram handle) when it does, otherwise a
+  standard romanization (Hepburn, Revised Romanization, pinyin, RTGS).
+- restaurant_name_native: the restaurant's name as written in its own
+  non-Latin script ("麺屋 猪一", "을지면옥"), or "" when the name is only
+  in Latin letters or restaurant_name is null.
+- cuisine: what kind of food the place serves, as a short English label
+  ("Japanese", "Korean barbecue", "Neapolitan pizza", "Mexican", "bakery",
+  "coffee"), or "" when the reel gives nothing to go on.
 - location_text: the most specific location stated or shown (address,
   neighborhood, cross street, mall, city), copied close to verbatim, or null.
 - city: the city, ONLY if it is stated in the caption or transcript or shown
   on screen, or is unambiguous from a stated address/neighborhood. NEVER
   guess a city from the cuisine, language, reviewer, or vibe. No stated
-  location means null.
+  location means null. Write the city by its usual English name ("Tokyo",
+  "Mexico City", "Rome", "Seoul"), whatever language or script it was
+  stated in.
 - location_source: where the location information came from — "caption",
   "audio" (the transcript), or "video" (on-screen text, storefront signage).
   If it appears in several, pick the most specific one. "none" if no source
@@ -149,6 +187,12 @@ Per-mention rules:
   "brunch") is NOT an item — an empty items list is correct whenever no
   specific food is shown or named, which is common in round-ups.
   Per item:
+  - item_en: the item's usual English name, lowercase -- what an English
+    menu or food writer calls it. Keep an established borrowed name,
+    romanized (karaage -- not "fried chicken" --, bibimbap, cacio e pepe,
+    pad kra pao, al pastor tacos, pain au chocolat); otherwise a plain description ("grilled
+    chicken skewers"). For an item already named in English, its name in
+    lowercase. "" when item is null.
   - stance, exactly one of (descending intensity):
     - must_order: they insist. Cues: superlatives ("best X in LA"),
       imperatives ("you HAVE to get"), stated willingness to travel, wait
@@ -178,6 +222,8 @@ Per-mention rules:
     separate sentences together. If they said nothing quotable about it,
     use null. If you cannot reproduce their words exactly for an item
     whose stance is not mentioned, leave the item out entirely.
+  - verbatim_quote_en: the English translation of verbatim_quote (see
+    Language above).
   - price_if_stated: the price of this item if stated or shown, else null.
   - named: true if they said or showed the item's actual name (vs "this",
     "the sandwich").
@@ -195,8 +241,10 @@ Per-mention rules:
   Top 10 SFV restaurants list") when the reel truly says nothing about that
   restaurant beyond its name — don't reach for that filler just because a
   reel covers many restaurants quickly.
+- overall_verdict_en: its English translation (see Language above).
 - rating_if_stated: any explicit rating like "9/10" or "solid 8", or null.
 - notable_quote: the single most memorable line about this restaurant, or null.
+- notable_quote_en: its English translation (see Language above).
 - rank: the numeric position if the reel presents an explicit ranking or
   countdown for this restaurant — spoken ("number three", "coming in at
   number one") or shown on screen ("#3"). Null if the reel doesn't rank its
@@ -257,7 +305,8 @@ def model_id() -> str:
 def extract(caption: str | None, transcript: str | None,
             frames: list[bytes] = (), *, model: str | None = None,
             system: str | None = None, cache: bool = True,
-            effort: str | None = None, meta: dict | None = None) -> tuple[dict, str, str]:
+            effort: str | None = None, meta: dict | None = None,
+            language: str | None = None) -> tuple[dict, str, str]:
     """Returns (parsed fields, raw model response text, model id).
 
     frames are JPEG bytes from fetch.sample_frames(); an empty list is fine
@@ -274,6 +323,7 @@ def extract(caption: str | None, transcript: str | None,
     filled with the served model, usage, stop_reason and latency -- the
     numbers a cost comparison has to be derived from, never estimated.
     Production passes none of them and behaves exactly as before.
+    `language` is whisper's code for the spoken language, when known.
     """
     client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
     content = [
@@ -282,10 +332,7 @@ def extract(caption: str | None, transcript: str | None,
                     "data": base64.standard_b64encode(f).decode()}}
         for f in frames
     ]
-    content.append({"type": "text", "text": (
-        f"CAPTION:\n{caption or '(no caption)'}\n\n"
-        f"TRANSCRIPT:\n{transcript or '(no transcript)'}"
-    )})
+    content.append({"type": "text", "text": user_text(caption, transcript, language)})
     mid = model or model_id()
     sys_text = system if system is not None else SYSTEM
     # A cache marker below the model's minimum prefix is a silent no-op
@@ -321,6 +368,27 @@ def extract(caption: str | None, transcript: str | None,
     return normalize(json.loads(raw), caption, transcript), raw, mid
 
 
+def user_text(caption: str | None, transcript: str | None,
+              language: str | None = None) -> str:
+    """The text block after the frames. With no known language it reads
+    exactly as it always has."""
+    text = (f"CAPTION:\n{caption or '(no caption)'}\n\n"
+            f"TRANSCRIPT:\n{transcript or '(no transcript)'}")
+    return f"SPOKEN LANGUAGE: {language}\n\n{text}" if language else text
+
+
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def _translation(original, english):
+    """A translation survives only beside a surviving original that it
+    actually translates: null original, null translation; a "translation"
+    identical to an English original is no translation."""
+    if original is None or not isinstance(english, str) or not english.strip():
+        return None
+    return None if english.strip() == str(original).strip() else english
+
+
 def normalize(data: dict, caption: str | None = None,
               transcript: str | None = None) -> dict:
     """Belt and braces on top of the prompt, enforced in code so a model slip
@@ -335,6 +403,19 @@ def normalize(data: dict, caption: str | None = None,
         return isinstance(s, str) and any(s in src for src in sources)
 
     for m in data.get("mentions") or []:
+        for f in LANGUAGE_FIELDS:
+            m[f] = (m.get(f) or "").strip() or None
+        # restaurant_name is the place key and the geocoder's query, both
+        # Latin-only (geocode.normalize keeps a-z0-9): a name with no Latin
+        # letter would key every such place in a city to the same "|city".
+        # Keep it as the native name and leave the place unnamed instead.
+        name = m.get("restaurant_name")
+        if isinstance(name, str) and not _LATIN.search(name):
+            m["restaurant_name_native"] = m["restaurant_name_native"] or name
+            m["restaurant_name"] = None
+        for it in m.get("items") or []:
+            for f in ITEM_LANGUAGE_FIELDS:
+                it[f] = (it.get(f) or "").strip() or None
         if m.get("location_source") == "none":
             m["location_text"] = None
             m["city"] = None
@@ -350,11 +431,15 @@ def normalize(data: dict, caption: str | None = None,
         # in neither source). Drop the quote, keep the mention.
         if m.get("notable_quote") is not None and not verbatim(m["notable_quote"]):
             m["notable_quote"] = None
+        m["notable_quote_en"] = _translation(m.get("notable_quote"), m.get("notable_quote_en"))
+        m["overall_verdict_en"] = _translation(m.get("overall_verdict"),
+                                               m.get("overall_verdict_en"))
         kept = []
         for it in m.get("items") or []:
             q = it.get("verbatim_quote")
             if q is not None and not verbatim(q):
                 continue  # paraphrased quote: drop the row, per spec
+            it["verbatim_quote_en"] = _translation(q, it.get("verbatim_quote_en"))
             it["evidence"] = [e for e in (it.get("evidence") or [])
                               if verbatim(e.get("span"))]
             if it.get("stance") != "mentioned" and not it["evidence"]:

@@ -12,7 +12,7 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 POST_COLUMNS = (
     "url", "shortcode", "reviewer_handle", "upload_date", "duration_seconds",
     "caption", "transcript", "transcript_engine", "low_content", "status",
-    "error", "fetched_at", "raw_metadata", "segments",
+    "error", "fetched_at", "raw_metadata", "segments", "language",
 )
 
 
@@ -36,6 +36,14 @@ SELECT p.reviewer_handle,
 """
 
 
+LANGUAGE_COLUMNS = (
+    ("posts", "language"),
+    ("mentions", "restaurant_name_native"), ("mentions", "cuisine"),
+    ("mentions", "notable_quote_en"), ("mentions", "overall_verdict_en"),
+    ("items", "item_en"), ("items", "verbatim_quote_en"),
+)
+
+
 def _add_column(conn: sqlite3.Connection, table: str, col: str, decl: str) -> None:
     if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
@@ -56,6 +64,17 @@ def connect() -> sqlite3.Connection:
     # stamps the current version. posts migrations must be additive
     # (ALTER TABLE); extractions may be rebuilt, it's re-derivable.
     version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if 0 < version < 14:
+        # v14 is the language layer: one column on posts, four on mentions,
+        # two on items. Added first, for every older file -- each branch
+        # below ends by stamping 14, and CREATE TABLE IF NOT EXISTS never
+        # adds a column to a table that already exists. Idempotent, so a run
+        # killed halfway starts again cleanly.
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+        for table, col in LANGUAGE_COLUMNS:
+            if table in tables:
+                _add_column(conn, table, col, "TEXT")
     if version == 0:
         conn.executescript(SCHEMA.read_text())
     elif version in (1, 2, 3, 4, 5):
@@ -98,6 +117,9 @@ def connect() -> sqlite3.Connection:
         conn.executescript(SCHEMA.read_text())
         _add_column(conn, "creators", "city", "TEXT")
         _add_column(conn, "creators", "avatar_path", "TEXT")
+    elif version == 13:
+        # v14, the language layer: its columns are added above.
+        conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
@@ -199,25 +221,31 @@ def insert_extraction(conn: sqlite3.Connection, post_id: int, model: str,
                (extraction_id, restaurant_name, location_text, city, dishes,
                 overall_verdict, rating_if_stated, notable_quote, location_source,
                 name_source, recommendation, total_price_if_stated, mention_type,
-                rank, confidence)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id""",
+                rank, confidence, restaurant_name_native, cuisine,
+                notable_quote_en, overall_verdict_en)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               RETURNING id""",
             (extraction_id, m.get("restaurant_name"), m.get("location_text"),
              m.get("city"), json.dumps(dishes),
              m.get("overall_verdict"), m.get("rating_if_stated"),
              m.get("notable_quote"), m.get("location_source"), m.get("name_source"),
              m.get("recommendation"), m.get("total_price_if_stated"),
-             m.get("mention_type"), m.get("rank"), m.get("confidence")),
+             m.get("mention_type"), m.get("rank"), m.get("confidence"),
+             m.get("restaurant_name_native"), m.get("cuisine"),
+             m.get("notable_quote_en"), m.get("overall_verdict_en")),
         ).fetchone()[0]
         for i in items:
             conn.execute(
                 """INSERT INTO items
                    (mention_id, item, item_type, stance, verbatim_quote,
-                    evidence, price_if_stated, named, actionable, condition)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    evidence, price_if_stated, named, actionable, condition,
+                    item_en, verbatim_quote_en)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (mention_id, i.get("item"), i.get("item_type"), i.get("stance"),
                  i.get("verbatim_quote"), json.dumps(i.get("evidence") or []),
                  i.get("price_if_stated"), int(bool(i.get("named"))),
-                 int(bool(i.get("actionable"))), i.get("condition")),
+                 int(bool(i.get("actionable"))), i.get("condition"),
+                 i.get("item_en"), i.get("verbatim_quote_en")),
             )
     conn.commit()
     return extraction_id
@@ -269,7 +297,8 @@ def places_to_geocode(conn: sqlite3.Connection, redo: bool = False) -> list[dict
     from .geocode import place_key
 
     rows = conn.execute(
-        """SELECT m.restaurant_name AS name, m.city AS city, m.location_text AS loc
+        """SELECT m.restaurant_name AS name, m.city AS city, m.location_text AS loc,
+                  m.restaurant_name_native AS native
              FROM mentions m
              JOIN extractions e ON e.id = m.extraction_id
             WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)
@@ -285,8 +314,10 @@ def places_to_geocode(conn: sqlite3.Connection, redo: bool = False) -> list[dict
         if key in done:
             continue
         cur = merged.setdefault(key, {"place_key": key, "name": r["name"],
-                                      "city": r["city"], "loc": r["loc"], "n": 0})
+                                      "city": r["city"], "loc": r["loc"], "n": 0,
+                                      "native": None})
         cur["n"] += 1
+        cur["native"] = cur["native"] or r["native"]
         # prefer the most specific location any creator gave for this place
         if len(r["loc"] or "") > len(cur["loc"] or ""):
             cur["loc"] = r["loc"]

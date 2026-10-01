@@ -118,12 +118,12 @@ def finish_one(conn, url: str, post: dict, src: Path, ts: str) -> None:
         # segments "[]" rather than NULL: NULL means "never transcribed" to the
         # frames pass, which would extract a wav from a video that has no audio
         # and try again. An empty list means decided.
-        transcript, engine, segs = "", None, []
+        transcript, engine, segs, language = "", None, [], None
         say(f"{tag}no audio track — extracting from caption + frames only")
     else:
         try:
             with _whisper_lock:
-                transcript, engine, segs = transcribe.transcribe(wav)
+                transcript, engine, segs, language = transcribe.transcribe(wav)
         except Exception as e:
             db.upsert_post(conn, **common, status="transcribe_failed",
                            error=str(e)[:1000])
@@ -133,7 +133,8 @@ def finish_one(conn, url: str, post: dict, src: Path, ts: str) -> None:
     low = transcribe.is_low_content(transcript)
     post_id = db.upsert_post(conn, **common, transcript=transcript,
                              transcript_engine=engine, low_content=low, status="ok",
-                             segments=json.dumps(segs, ensure_ascii=False))
+                             segments=json.dumps(segs, ensure_ascii=False),
+                             language=language)
     # The WAV was only ever whisper's input. Now that the transcript is
     # committed nothing reads it again (reextract re-samples frames from the
     # .mp4 and reads the transcript from SQLite), and ffmpeg can rebuild it
@@ -145,7 +146,8 @@ def finish_one(conn, url: str, post: dict, src: Path, ts: str) -> None:
     # Extraction still runs on low-content reels: the caption and on-screen
     # text often name the restaurant and location even when nobody speaks.
     frames = fetch.sample_frames(video, meta.get("duration") or 0)
-    run_extraction(conn, post_id, common["caption"], transcript, frames, tag)
+    run_extraction(conn, post_id, common["caption"], transcript, frames, tag,
+                   language=language)
 
 
 def process_url(conn, url: str, page) -> str:
@@ -159,9 +161,10 @@ def process_url(conn, url: str, page) -> str:
 
 
 def run_extraction(conn, post_id: int, caption, transcript, frames,
-                   tag: str = "   ") -> None:
+                   tag: str = "   ", language: str | None = None) -> None:
     try:
-        data, raw, model = extract.extract(caption, transcript, frames)
+        data, raw, model = extract.extract(caption, transcript, frames,
+                                           language=language)
     except Exception as e:
         # No attempts bump: extraction failing is our side (an API outage, a
         # billing lapse, a prompt that needs more tokens), and the fix is
@@ -445,7 +448,7 @@ def cmd_reextract(conn, post_id: int | None, failed_only: bool = False,
     which is what you want after an outage or a lapsed credit balance.
     """
     # Only posts that made it through transcription have anything to extract.
-    q = ("SELECT id, shortcode, caption, transcript, duration_seconds "
+    q = ("SELECT id, shortcode, caption, transcript, duration_seconds, language "
          "FROM posts WHERE status IN ('ok', 'extract_failed')")
     args = ()
     if post_id is not None:
@@ -476,7 +479,8 @@ def cmd_reextract(conn, post_id: int | None, failed_only: bool = False,
             frames = []
         else:
             frames = fetch.sample_frames(video, row["duration_seconds"] or 0)
-        run_extraction(conn, row["id"], row["caption"], row["transcript"], frames)
+        run_extraction(conn, row["id"], row["caption"], row["transcript"], frames,
+                       language=row["language"])
 
 
 # Everything food-related except cooking at home and off-topic reels. These
@@ -666,6 +670,8 @@ def cmd_export_json(conn, types: str | None = None) -> None:
                   m.overall_verdict, m.rating_if_stated, m.notable_quote,
                   m.location_source, m.name_source, m.recommendation,
                   m.total_price_if_stated, m.mention_type, m.rank, m.confidence,
+                  m.restaurant_name_native, m.cuisine, m.notable_quote_en,
+                  m.overall_verdict_en, p.language,
                   pf.hero_t, pf.hero_conf, pf.venue_t, pf.venue_conf
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
@@ -678,6 +684,10 @@ def cmd_export_json(conn, types: str | None = None) -> None:
     def mention_items(mention_id):
         return [{"item": i["item"], "item_type": i["item_type"],
                  "stance": i["stance"], "verbatim_quote": i["verbatim_quote"],
+                 # the language layer: a canonical English name to match
+                 # dishes on across languages, and the quote in English
+                 # (null when it already is)
+                 "item_en": i["item_en"], "verbatim_quote_en": i["verbatim_quote_en"],
                  "evidence": json.loads(i["evidence"] or "[]"),
                  "price_if_stated": i["price_if_stated"],
                  "named": bool(i["named"]), "actionable": bool(i["actionable"]),
@@ -700,6 +710,9 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         "upload_date": r["upload_date"],
         "content_type": r["content_type"],
         "restaurant_name": r["restaurant_name"],
+        "restaurant_name_native": r["restaurant_name_native"],
+        "cuisine": r["cuisine"],
+        "language": r["language"],
         "location_text": r["location_text"],
         "city": r["city"],
         "location_source": r["location_source"],
@@ -709,7 +722,9 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         "recommendation": r["recommendation"],
         "rating_if_stated": r["rating_if_stated"],
         "overall_verdict": r["overall_verdict"],
+        "overall_verdict_en": r["overall_verdict_en"],
         "notable_quote": r["notable_quote"],
+        "notable_quote_en": r["notable_quote_en"],
         "total_price_if_stated": r["total_price_if_stated"],
         "dishes": json.loads(r["dishes"] or "[]"),
         "items": mention_items(r["mention_id"]),
@@ -1388,7 +1403,7 @@ def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
         if i > 1:
             time.sleep(sleep)
         got = geocode.resolve(p["name"], p["loc"], p["city"], sleep=sleep,
-                              anchors=anchors)
+                              anchors=anchors, native=p.get("native"))
         db.save_place(conn, p["place_key"], p["name"], p["city"], got, now_iso())
         outcome = got.get("flag") or got.get("precision") or "?"
         counts[outcome] = counts.get(outcome, 0) + 1
