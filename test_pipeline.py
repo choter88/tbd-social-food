@@ -63,9 +63,10 @@ def rig(tmp: str, download=None):
     def fake_transcribe(wav):
         with t_whisper.inside():
             time.sleep(0.05)
-        return "a transcript long enough to not be low content at all", "whisper_local", []
+        return ("a transcript long enough to not be low content at all", "whisper_local",
+                [], "en")
 
-    def fake_extract(caption, transcript, frames):
+    def fake_extract(caption, transcript, frames, language=None):
         with t_extract.inside():
             time.sleep(0.2)
         return {"mentions": [{"restaurant_name": "Somewhere", "city": "LA"}]}, "{}", "fake"

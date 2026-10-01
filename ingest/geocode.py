@@ -127,7 +127,8 @@ def has_street_number(location_text: str | None) -> bool:
     return bool(re.search(r"\b\d{1,6}\b", location_text or ""))
 
 
-def build_queries(name: str, location_text: str | None, city: str | None) -> list[str]:
+def build_queries(name: str, location_text: str | None, city: str | None,
+                  native: str | None = None) -> list[str]:
     """Best signal first, then one differently-shaped retry.
 
     Feeding the venue name alongside the location is deliberate: geocoders
@@ -137,6 +138,13 @@ def build_queries(name: str, location_text: str | None, city: str | None) -> lis
     rescues places whose first match was a person's name in an office suite.
     """
     queries = []
+    # A place with a name in its own script is listed under it locally, and
+    # the romanization is the model's guess (猪一 came back "Tonichichi" for
+    # "Inoichi"): ask with the native name first.
+    if native and city:
+        if has_street_number(location_text):
+            queries.append(f"{native}, {location_text}")
+        queries.append(f"{native}, {city}")
     if has_street_number(location_text):
         queries.append(f"{name}, {location_text}")
     if city:
@@ -150,6 +158,9 @@ def build_queries(name: str, location_text: str | None, city: str | None) -> lis
 def arcgis(query: str, timeout: int = 25) -> list[dict]:
     url = ARCGIS + "?" + urllib.parse.urlencode({
         "SingleLine": query, "f": "json", "maxLocations": 3,
+        # English labels where ArcGIS has them: "Shibuya, Tokyo", not 渋谷区.
+        # No effect on US results, which are English already.
+        "langCode": "EN",
         "outFields": "Match_addr,Place_addr,Addr_type,City",
     })
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
@@ -208,7 +219,8 @@ def evaluate(cand: dict, name: str) -> dict | None:
 
 
 def resolve(name: str, location_text: str | None, city: str | None,
-            sleep: float = 1.1, anchors: dict | None = None) -> dict:
+            sleep: float = 1.1, anchors: dict | None = None,
+            native: str | None = None) -> dict:
     """Resolve one place. Never raises for a bad match -- records why instead."""
     if not city:
         # Without a city there is nothing to verify an answer against, and an
@@ -223,7 +235,7 @@ def resolve(name: str, location_text: str | None, city: str | None,
     anchor = city_anchor(city, anchors)
 
     best_seen = 0.0
-    for i, query in enumerate(build_queries(name, location_text, city)):
+    for i, query in enumerate(build_queries(name, location_text, city, native)):
         if i:
             time.sleep(sleep)
         try:
@@ -242,6 +254,11 @@ def resolve(name: str, location_text: str | None, city: str | None,
                 continue
             got["query"] = query
             got["source"] = "arcgis"
+            # display_name replaces our spelling on the site, which is in
+            # Latin letters: a POI that answered in its own script corrects
+            # nothing there (the native name is kept on the mention).
+            if got.get("display_name") and not re.search(r"[A-Za-z]", got["display_name"]):
+                got["display_name"] = None
             return got
     # Distinguish "the geocoder had nothing" from "it had something we refused".
     return {"flag": "LOW_SCORE" if best_seen else "NOT_FOUND",

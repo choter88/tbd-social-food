@@ -26,9 +26,11 @@ def is_low_content(transcript: str) -> bool:
     return len(transcript.strip()) < LOW_CONTENT_CHARS
 
 
-def transcribe(wav: Path) -> tuple[str, str, list[list]]:
-    """Returns (transcript, engine, segments). Raises with a fix-it message on
-    failure; the caller records that message in the post's error column.
+def transcribe(wav: Path) -> tuple[str, str, list[list], str | None]:
+    """Returns (transcript, engine, segments, language). Raises with a fix-it
+    message on failure; the caller records that message in the post's error
+    column. language is whisper's ISO 639-1 code for what it heard ("en",
+    "ja"), or None when it did not say.
 
     One whisper run, not two. This used to ask for plain text (-nt) and the
     frames pass later re-extracted the wav and ran whisper AGAIN for the
@@ -37,8 +39,8 @@ def transcribe(wav: Path) -> tuple[str, str, list[list]]:
     plain text from it; the segments are stored at ingest and the frames
     pass finds them already there.
     """
-    segs = segments(wav)
-    return text_of(segs), "whisper_local", segs
+    segs, language = _run(wav)
+    return text_of(segs), "whisper_local", segs, language
 
 
 def text_of(segs: list[list]) -> str:
@@ -63,6 +65,20 @@ def to_wav(video: Path, dest: Path) -> Path | None:
     return dest
 
 
+def whisper_language(doc: dict) -> str | None:
+    """The language whisper detected, from -oj output's result block."""
+    return ((doc or {}).get("result") or {}).get("language") or None
+
+
+def whisper_args(wav: Path, base: Path) -> list[str]:
+    """The whisper-cli command line. -l auto: left out, whisper-cli assumes
+    English and TRANSLATES anything else -- a Japanese song came back as
+    English "lyrics" and was stored as if the creator had said them
+    (2026-10-01). WHISPER_LANGUAGE pins one language for a test."""
+    return ["whisper-cli", "-m", str(model_path()), "-f", str(wav), "-np", "-oj",
+            "-l", os.environ.get("WHISPER_LANGUAGE", "auto"), "-of", str(base)]
+
+
 def parse_whisper_json(doc: dict) -> list[list]:
     """whisper-cli -oj output -> [[from_seconds, to_seconds, text], ...].
 
@@ -82,21 +98,24 @@ def parse_whisper_json(doc: dict) -> list[list]:
 def segments(wav: Path) -> list[list]:
     """Transcribe with timestamps. Same binary and model as transcribe(),
     asking for JSON instead of plain text so the offsets survive."""
+    return _run(wav)[0]
+
+
+def _run(wav: Path) -> tuple[list[list], str | None]:
+    """One whisper-cli run: (segments, detected language)."""
     if not shutil.which("whisper-cli"):
         raise RuntimeError("whisper-cli not found -- run: brew install whisper-cpp")
     if not model_path().exists():
         raise RuntimeError(
             f"whisper model missing at {model_path()} -- see README for the download step")
     base = wav.with_suffix("")
-    proc = subprocess.run(
-        ["whisper-cli", "-m", str(model_path()), "-f", str(wav), "-np", "-oj",
-         "-of", str(base)],
-        capture_output=True, text=True, timeout=900,
-    )
+    proc = subprocess.run(whisper_args(wav, base),
+                          capture_output=True, text=True, timeout=900)
     out = base.with_suffix(".json")
     try:
         if proc.returncode != 0 or not out.exists():
             raise RuntimeError(proc.stderr[-500:] or "whisper produced no JSON")
-        return parse_whisper_json(json.loads(out.read_text()))
+        doc = json.loads(out.read_text())
+        return parse_whisper_json(doc), whisper_language(doc)
     finally:
         out.unlink(missing_ok=True)

@@ -22,7 +22,7 @@ def test_schema() -> None:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"dish_frames", "post_frames"} <= tables, tables
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
         conn.close()
 
         # a v11 file migrates additively and keeps its rows
@@ -30,7 +30,7 @@ def test_schema() -> None:
         c = sqlite3.connect(old)
         c.executescript(
             "PRAGMA user_version = 11;"
-            "CREATE TABLE posts (id INTEGER PRIMARY KEY, shortcode TEXT,"
+            "CREATE TABLE posts (id INTEGER PRIMARY KEY, url TEXT, shortcode TEXT,"
             " duration_seconds REAL, low_content INTEGER NOT NULL DEFAULT 0,"
             " status TEXT);"
             "INSERT INTO posts (id, shortcode, status) VALUES (1, 'ABC', 'ok');")
@@ -41,7 +41,7 @@ def test_schema() -> None:
         assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 1
         cols = {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
         assert "segments" in cols, cols
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
         conn.close()
 
 

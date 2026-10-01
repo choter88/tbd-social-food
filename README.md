@@ -284,6 +284,23 @@ Both are cheap to re-produce, so `ingest reextract` just appends new rows.
 This split from `posts` exists because the extraction prompt will change
 many times; re-running it must never require re-fetching or re-transcribing.
 
+**Languages.** Whisper detects the spoken language (`-l auto`; left to its
+default it assumes English and *translates* everything else, which stored a
+Japanese song as English "speech"). `posts.language` records what it heard.
+Quotes, evidence and verdicts stay in the creator's own words; beside them:
+
+- `*_en` (`items.verbatim_quote_en`, `mentions.notable_quote_en`,
+  `mentions.overall_verdict_en`): the English translation, NULL when the
+  original is English.
+- `items.item_en`: the dish's canonical English name, lowercase
+  (唐揚げ → "karaage", 평양냉면 → "pyongyang-style cold noodles"). Match
+  dishes across languages on this, not on `item`.
+- `mentions.cuisine`: a short English label ("Japanese", "Neapolitan pizza").
+- `mentions.restaurant_name` is always Latin script (the place key and the
+  geocoder query depend on it); `mentions.restaurant_name_native` holds the
+  name in its own script, and geocoding tries that first. A name the model
+  returns with no Latin letter is kept as the native name only, never keyed.
+
 Things to know:
 
 - **Failures are flagged, not dropped.** Any stage failure records

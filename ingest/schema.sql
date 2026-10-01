@@ -55,7 +55,14 @@
 --     (prefilter verdict, profile, avatar, scores, keep/drop). Also
 --     creators.city and creators.avatar_path, filled when a candidate is
 --     kept. Additive (CREATE TABLE + ALTER TABLE).
-PRAGMA user_version = 13;
+-- v14: the language layer. posts.language is what whisper heard (ISO 639-1);
+--     quotes stay in the creator's own words and gain an English
+--     translation (*_en, NULL when the original is English), each dish a
+--     canonical English name (items.item_en) and each place its cuisine and
+--     its name in its own script (mentions.restaurant_name_native; the
+--     restaurant_name column stays Latin, so keys and geocoding are as
+--     before). Additive (ALTER TABLE).
+PRAGMA user_version = 14;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -80,7 +87,10 @@ CREATE TABLE IF NOT EXISTS posts (
     -- by `ingest frames`. The plain `transcript` column above has no timing,
     -- and timing is what lets a frame be matched to the moment a dish is
     -- named. Kept because the videos it came from are being deleted.
-    segments          TEXT
+    segments          TEXT,
+    -- ISO 639-1 code of what whisper heard ("en", "ja"); NULL before v14 or
+    -- with no audio.
+    language          TEXT
 );
 
 -- One row per extraction run (one `ingest url` / `reextract` call for a post).
@@ -118,7 +128,11 @@ CREATE TABLE IF NOT EXISTS mentions (
     total_price_if_stated  TEXT,   -- e.g. "$45 for two"; only when the reviewer states one figure, never computed from dishes
     mention_type           TEXT CHECK (mention_type IN ('dedicated', 'roundup')),
     rank                   INTEGER,  -- position in a countdown/ranked list ("Number 3 is..."), or null if unranked/dedicated
-    confidence             REAL    -- 0 to 1, how confident these fields are right for this restaurant
+    confidence             REAL,   -- 0 to 1, how confident these fields are right for this restaurant
+    restaurant_name_native TEXT,   -- the name in its own non-Latin script ("麺屋 猪一"); restaurant_name is Latin
+    cuisine                TEXT,   -- short English label: "Japanese", "Neapolitan pizza"
+    notable_quote_en       TEXT,   -- English translation of notable_quote; NULL when that is English
+    overall_verdict_en     TEXT    -- English translation of overall_verdict; NULL when that is English
 );
 
 -- One row per item the creator actually ate, drank, or showed at a mention,
@@ -138,7 +152,9 @@ CREATE TABLE IF NOT EXISTS items (
     price_if_stated TEXT,
     named           INTEGER, -- 1 = they said/showed the item's actual name (vs "this", "the sandwich")
     actionable      INTEGER, -- 1 = a reader could order this without watching the video
-    condition       TEXT     -- praise qualifier ("for the price", "if you like spice"), or NULL
+    condition       TEXT,    -- praise qualifier ("for the price", "if you like spice"), or NULL
+    item_en         TEXT,    -- canonical English name, lowercase ("karaage", "al pastor tacos"): what dishes match on across languages
+    verbatim_quote_en TEXT   -- English translation of verbatim_quote; NULL when that is English
 );
 
 -- One row per creator we collect from: what we know about their profile
