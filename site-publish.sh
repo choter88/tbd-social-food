@@ -14,6 +14,37 @@
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
+# Re-commit the last commit's changes as one commit per part and push each to
+# a scratch branch, then fast-forward main to the last. site/p (thousands of
+# place pages) goes 1,200 files a part; everything else a folder a part.
+push_in_parts() {
+  local tmp n=0 part
+  tmp=$(mktemp -d)
+  git -C "$SITE" reset -q --soft HEAD~1 && git -C "$SITE" reset -q || return 1
+  { git -C "$SITE" diff --name-only; git -C "$SITE" ls-files --others --exclude-standard; } | sort -u > "$tmp/all"
+  grep '^site/p/' "$tmp/all" | split -l 1200 - "$tmp/part_a_"
+  grep -v '^site/p/' "$tmp/all" | awk -F/ '{print (NF==1 ? $1 : $1"/"$2)}' | sort -u |
+    while IFS= read -r g; do
+      awk -v g="$g" 'index($0,g)==1 && (length($0)==length(g) || substr($0,length(g)+1,1)=="/")' "$tmp/all" \
+        > "$tmp/part_b_$(printf %s "$g" | tr '/.' '__')"
+    done
+  for part in "$tmp"/part_*; do
+    git -C "$SITE" add -A --pathspec-from-file="$part" || { rm -rf "$tmp"; return 1; }
+    git -C "$SITE" diff --cached --quiet && continue
+    n=$((n+1))
+    git -C "$SITE" commit -q -m "data: nightly refresh $(date +%F) (part $n)
+
+Built and self-tested by tbd-social-food's site-publish.sh; pushed in parts." \
+      && retry git -C "$SITE" push -q -f origin HEAD:refs/heads/publish-upload \
+      || { echo "site: part $n did not push ($(head -1 "$part")...)"; rm -rf "$tmp"; return 1; }
+  done
+  rm -rf "$tmp"
+  [ -z "$(git -C "$SITE" status --porcelain)" ] || { echo "site: files left over after the parts"; return 1; }
+  retry git -C "$SITE" push -q origin HEAD:main || return 1
+  git -C "$SITE" push -q origin --delete publish-upload 2>/dev/null || true
+  echo "site: pushed in $n parts"
+}
+
 main() {
 source .venv/bin/activate || { echo "site: no .venv — see README setup"; return 1; }
 SITE="${NOMNOM_DIR:-$(cd .. && pwd)/nomnom-publish}"
@@ -125,20 +156,57 @@ if grep -q "supabase\.co" "$SITE/site/app.js"; then
   # with no quotes on their cards and invisible to dish search. Two
   # transactions, places first; a failed card load still stops the push.
   # Its psql comes from PATH, and Homebrew's libpq is keg-only.
-  if ! ( cd "$SITE" && PATH="$(dirname "$PSQL"):$PATH" SUPABASE_DB_URL="$DB_URL" \
-         python3 supabase/refresh_db.py ) > "$SITE.seed.log" 2>&1; then
-    echo "site: loading Supabase failed — not pushing. Last lines ($SITE.seed.log):"
-    tail -4 "$SITE.seed.log"; return 1
+  #
+  # A load is ~2 minutes. On 2026-10-01 and 10-02 the upload stalled on this
+  # machine's flaky network and psql, which has no timeout of its own (and
+  # the pooler ignores PGOPTIONS), waited 14 and 18 hours with the server
+  # session idle in transaction. So a watchdog ends the loader and its psql
+  # after LOAD_TIMEOUT, and one stalled or failed load gets one retry. Both
+  # loads are idempotent: the seed is one transaction, the cards an upsert.
+  # psql's command line carries the database URL, so failures are redacted.
+  LOADED=""
+  for attempt in 1 2; do
+    ( cd "$SITE" && PATH="$(dirname "$PSQL"):$PATH" SUPABASE_DB_URL="$DB_URL" \
+        exec python3 supabase/refresh_db.py ) > "$SITE.seed.log" 2>&1 &
+    LOADER=$!
+    STALLED="$SITE.load-stalled"; rm -f "$STALLED"
+    ( sleep "${LOAD_TIMEOUT:-1200}"; touch "$STALLED"
+      pkill -TERM -P "$LOADER"; kill -TERM "$LOADER" ) 2>/dev/null &
+    WATCHDOG=$!
+    # a timed-out load is a failed one, whatever exit status it ends with
+    wait "$LOADER" && [ ! -e "$STALLED" ] && LOADED=1
+    kill "$WATCHDOG" 2>/dev/null; pkill -P "$WATCHDOG" 2>/dev/null
+    [ -n "$LOADED" ] && break
+    [ -e "$STALLED" ] && echo "site: the Supabase load stalled for ${LOAD_TIMEOUT:-1200}s (attempt $attempt); stopped it"
+    rm -f "$STALLED"
+    echo "site: loading Supabase failed (attempt $attempt):"
+    sed -E 's#postgres(ql)?://[^ '"'"'"]*#<db-url>#g' "$SITE.seed.log" | tail -3
+    [ "$attempt" = 1 ] && sleep 60
+  done
+  if [ -z "$LOADED" ]; then
+    echo "site: not pushing — the new places would publish without their text"; return 1
   fi
   echo "site: Supabase loaded ($(grep -oE '[0-9]+ places, [0-9]+ clips' "$SITE.seed.log" | head -1); $(grep -oE '[0-9]+ places loaded into place_cards' "$SITE.seed.log" | sed 's/ places loaded into place_cards/ cards/'))"
 fi
 
 git -C "$SITE" add -A
-if ! { git -C "$SITE" commit -q -m "data: nightly refresh $(date +%F)
+if ! git -C "$SITE" commit -q -m "data: nightly refresh $(date +%F)
 
-Built and self-tested by tbd-social-food's site-publish.sh." \
-       && git -C "$SITE" push -q origin main; }; then
-  echo "site: commit/push failed — nothing new on GitHub tonight"; return 1
+Built and self-tested by tbd-social-food's site-publish.sh."; then
+  echo "site: commit failed — nothing new on GitHub tonight"; return 1
+fi
+# One push, retried; failing that, the same changes in parts. A night's
+# rebuild touches ~7,500 files, and on 2026-10-03 GitHub answered such a
+# push with HTTP 408 every time, while the same files went through a folder
+# at a time. The parts go to a scratch branch and main moves once, to the
+# whole build, so main never holds half a night.
+retry() { for _ in 1 2 3; do "$@" 2>/dev/null && return 0; sleep 15; done; return 1; }
+if [ "${FORCE_PUSH_PARTS:-0}" = "1" ] || ! retry git -C "$SITE" push -q origin HEAD:main; then
+  echo "site: the push did not go through in one piece — pushing it in parts"
+  if ! push_in_parts; then
+    echo "site: push failed — Supabase has tonight's data, GitHub does not; the next publish catches up"
+    return 1
+  fi
 fi
 echo "site: pushed $(git -C "$SITE" rev-parse --short HEAD) to GitHub main."
 echo "site: to put it live — Replit: Git pane → Pull, then Publish."
