@@ -47,6 +47,13 @@ source .venv/bin/activate || { echo "no .venv — see README setup"; exit 1; }
 echo "--- shrinking oversized videos ---"
 ingest shrink
 
+# Reels are extracted through the Batch API (half price): the day's run
+# queues them and submits between bouts. Store every result still out
+# before anything below reads the extractions. Up to an hour; anything
+# later than that is stored on the next run, and published the night after.
+echo "--- extraction: storing batch results ---"
+ingest extract-batch --drain --timeout "${EXTRACT_DRAIN_S:-3600}" || true
+
 # Both of these only touch places that are not already resolved, so a night
 # with no new restaurants costs nothing. Both commit per place and skip what
 # is done, so an interrupted run just picks up where it stopped next time.

@@ -417,7 +417,7 @@ accounts they trust and the ones that "lost all credibility".
 Not measured: whether a creator ever posts a negative take. Thirty
 captions cannot show that; stance rows accumulate once they are ingested.
 
-Knobs (env): `DISCOVER_MODEL` (default claude-opus-5), `MIN_FOLLOWERS`
+Knobs (env): `DISCOVER_MODEL` (default claude-opus-5-5), `SCORE_MODEL` (default claude-sonnet-5-5), `SCORE_BATCH`, `MIN_FOLLOWERS`
 (3000), `PROFILE_POSTS` (30), `PROFILE_PAUSE_MIN/MAX` (20/40 s between
 profiles). `ingest profiles` needs the same Full Disk Access terminal as
 `collect`.
@@ -653,10 +653,45 @@ this pipeline no longer does:
   `media/.shrink-swept` (touched after each full sweep); `--all` is the old
   behaviour.
 
-Not done on purpose: prompt caching. Haiku 4.5 will not cache a prefix under
-4096 tokens and Sonnet 5 under 1024; the extraction prompt is ~2.1k and the
-frames prompt ~950, so a `cache_control` marker would be a silent no-op
-(`cache_creation_input_tokens: 0`, no error). Revisit if either prompt grows.
+Prompt caching: the extraction system prompt (now ~6.1k tokens with the
+few-shot block) is cached and bills at a tenth of input. The frames prompt
+(~950) is under Sonnet's 1024-token floor, so it does not cache.
+
+### API spend (2026-10-05 cost pass)
+
+Every Claude call is logged with its tokens and list-price cost to
+`api_calls`; `ingest usage [--days N]` prints spend by kind and model, and
+the cache-read share. Measured at the time, per unit:
+
+| Work | Model | How | ~$ each |
+|---|---|---|---|
+| Extraction (per reel) | Haiku 4.5 | Batch API, cached system prompt | ~0.004 |
+| Scoring (per profile) | Sonnet 5.5, effort low | Batch API | ~0.010 |
+| Discovery search / parse / prefilter | Opus 5.5 | direct, refusal fallback on | ~2-4 a metro |
+| Frames (per reel, when on) | Sonnet 5 | Batch API | ~0.008 |
+
+**Batch API.** Half price on every token, results usually inside the hour:
+- Extraction: a transcribed reel is queued (`extract_queue`) instead of
+  extracted on the spot; the run submits between bouts and stores what has
+  ended (`ingest extract-batch`), and `publish.sh` drains the queue (up to an
+  hour, `EXTRACT_DRAIN_S`) before it builds. `EXTRACT_BATCH=0` goes back to
+  extracting inline. `ingest reextract` stays direct.
+- Scoring (`ingest score`) and the frames backfill (`ingest frames`, in
+  chunks of `FRAMES_BATCH_CHUNK` reels) submit and wait. `SCORE_BATCH=0` /
+  `FRAMES_BATCH=0` call one at a time.
+- Batches are packed under `BATCH_MAX_BYTES` (1.5 MB): this machine's uplink
+  stalls on multi-megabyte uploads.
+
+**Models.** Discovery moved Opus 5 -> Opus 5.5 (same work, 20% cheaper, effort
+set explicitly). Scoring moved to Sonnet 5.5: on 30 profiles it matched Opus
+5's keep/reject on 27 (Opus 5 against itself: 28; Opus 5.5: 24), at half
+Opus 5.5's price. Extraction stays on Haiku 4.5, the cheapest model.
+
+**Measured and not done.** Translation fields are ~24% of extraction output,
+but dropping them for English reels needs a second output schema, and
+alternating schemas breaks the prompt cache -- the cache writes would cost
+about what the trim saves (~$0.0004 a reel). Evidence spans (~11%) are what
+back the must-order stances, so they stay.
 
 ## Publishing to the site repo
 

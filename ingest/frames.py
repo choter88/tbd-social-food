@@ -27,6 +27,8 @@ from pathlib import Path
 
 import anthropic
 
+from . import usage
+
 # Sonnet 5, chosen for cost after the ten-reel comparison (test_runs/).
 # On the current prompt it publishes the same number of frames as Opus 5 at
 # FRAME_MIN and its median confidence is a shade higher. Judged by eye over
@@ -393,18 +395,16 @@ def build_content(caption, segments, dishes, frames_bytes) -> list[dict]:
     return content
 
 
-def pick(caption, segments, dishes, frames_bytes,
-         model: str | None = None) -> tuple[dict, str]:
-    """One vision call. Returns (parsed reply, raw text).
+def pick_params(caption, segments, dishes, frames_bytes, model: str | None = None) -> dict:
+    """The request for one reel -- shared by pick() and the Batch API path
+    (cli.cmd_frames --batch), so both ask exactly the same thing.
 
     No thinking parameter on purpose: omitting it runs adaptive thinking on
     Sonnet 5 and Opus 5 and none on Haiku 4.5, so one code path serves all
     three models in the comparison.
     """
-    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
-    mid = model_id(model)
-    resp = client.messages.create(
-        model=mid,
+    return dict(
+        model=model_id(model),
         # Generous because thinking counts against this ceiling on the models
         # that think: Sonnet 5 truncated an 11-dish reel at 4000. We are only
         # billed for what is generated, so the headroom is free.
@@ -414,13 +414,26 @@ def pick(caption, segments, dishes, frames_bytes,
                    "content": build_content(caption, segments, dishes, frames_bytes)}],
         output_config={"format": {"type": "json_schema", "schema": REPLY_SCHEMA}},
     )
-    if resp.stop_reason == "refusal":
+
+
+def finish(message) -> tuple[dict, str]:
+    """(parsed reply, raw text) from a response message, direct or batched."""
+    if message.stop_reason == "refusal":
         raise RuntimeError("model declined this reel (%s)" % getattr(
-            getattr(resp, "stop_details", None), "category", "unknown"))
-    if resp.stop_reason == "max_tokens":
+            getattr(message, "stop_details", None), "category", "unknown"))
+    if message.stop_reason == "max_tokens":
         raise RuntimeError("model response truncated at max_tokens")
-    raw = next(b.text for b in resp.content if b.type == "text")
+    raw = next(b.text for b in message.content if b.type == "text")
     return json.loads(raw), raw
+
+
+def pick(caption, segments, dishes, frames_bytes,
+         model: str | None = None, log_ref: str | None = None) -> tuple[dict, str]:
+    """One vision call, now. Returns (parsed reply, raw text)."""
+    client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
+    resp = client.messages.create(**pick_params(caption, segments, dishes, frames_bytes, model))
+    usage.record("frames", resp.model, resp.usage, ref=log_ref)
+    return finish(resp)
 
 
 # The content types the site publishes (cli.DEFAULT_TYPES). Only these need a

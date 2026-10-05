@@ -37,6 +37,8 @@ def rig(tmp: str, download=None):
     """Point every external stage at a fake. Returns the trackers."""
     os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
     os.environ["BATCH_SLEEP_MIN"] = os.environ["BATCH_SLEEP_MAX"] = "0"
+    # these tests time the inline extraction; the Batch API path has its own
+    os.environ["EXTRACT_BATCH"] = "0"
     # made-up codes like "c0" decode to 2011: without this the age cutoff
     # (tested on its own below) would skip every fixture reel
     os.environ["MAX_REEL_AGE_YEARS"] = "0"
@@ -66,7 +68,7 @@ def rig(tmp: str, download=None):
         return ("a transcript long enough to not be low content at all", "whisper_local",
                 [], "en")
 
-    def fake_extract(caption, transcript, frames, language=None):
+    def fake_extract(caption, transcript, frames, **kw):
         with t_extract.inside():
             time.sleep(0.2)
         return {"mentions": [{"restaurant_name": "Somewhere", "city": "LA"}]}, "{}", "fake"

@@ -1,0 +1,150 @@
+"""Checks for the Batch API helper and batch scoring (no API calls).
+
+Run with: python test_batch.py
+"""
+import json
+import os
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+from ingest import batch
+
+
+def req(i, n):
+    return {"custom_id": f"c{i}", "params": {"model": "m", "max_tokens": 1,
+                                             "messages": [{"role": "user", "content": "x" * n}]}}
+
+
+def test_pack() -> None:
+    rs = [req(i, 400) for i in range(10)]
+    one = batch.size(rs[0])
+    packs = batch.pack(rs, max_bytes=one * 3)
+    assert [len(p) for p in packs] == [3, 3, 3, 1], [len(p) for p in packs]
+    assert [r["custom_id"] for p in packs for r in p] == [f"c{i}" for i in range(10)]
+    big = req(99, 5000)
+    assert batch.pack([big, rs[0]], max_bytes=one * 2) == [[big], [rs[0]]]   # oversize goes alone
+    assert batch.pack([]) == []
+
+
+class FakeBatches:
+    """Ends every batch on the second look; answers each request by its id."""
+    def __init__(self, answer):
+        self.answer, self.created, self.looks = answer, [], {}
+
+    def create(self, requests):
+        self.created.append([r["custom_id"] for r in requests])
+        return NS(id=f"b{len(self.created)}")
+
+    def retrieve(self, bid):
+        self.looks[bid] = self.looks.get(bid, 0) + 1
+        return NS(processing_status="ended" if self.looks[bid] > 1 else "in_progress")
+
+    def results(self, bid):
+        for cid in self.created[int(bid[1:]) - 1]:
+            text = self.answer(cid)
+            if text is None:
+                yield NS(custom_id=cid, result=NS(type="expired"))
+            else:
+                msg = NS(model="claude-sonnet-5-5", stop_reason="end_turn",
+                         content=[NS(type="text", text=text)],
+                         usage=NS(input_tokens=100, output_tokens=10, cache_read_input_tokens=0,
+                                  cache_creation_input_tokens=0, server_tool_use=None))
+                yield NS(custom_id=cid, result=NS(type="succeeded", message=msg))
+
+
+class FakeClient:
+    def __init__(self, answer):
+        self.messages = NS(batches=FakeBatches(answer))
+
+    def with_options(self, **kw):
+        return self
+
+
+def test_run_logs_at_batch_prices() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = str(Path(tmp) / "r.db")
+        batch.POLL_S = 0
+        try:
+            c = FakeClient(lambda cid: None if cid == "c1" else '{"ok": true}')
+            got = batch.run([req(0, 10), req(1, 10)], "score", client=c, log=lambda m: None)
+            assert got["c0"][0].content[0].text == '{"ok": true}' and got["c1"] == (None, "expired")
+            import sqlite3
+            rows = sqlite3.connect(os.environ["REELS_DB"]).execute(
+                "SELECT kind, batch, cost_usd FROM api_calls").fetchall()
+            # one logged success, at half of 100 input + 10 output on Sonnet 5.5
+            assert rows == [("score", 1, (100 * 2 + 10 * 10) / 1e6 / 2)], rows
+        finally:
+            del os.environ["REELS_DB"]
+
+
+def test_score_command_uses_the_batch() -> None:
+    from ingest import cli, db, score
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = str(Path(tmp) / "r.db")
+        cwd = os.getcwd(); os.chdir(tmp)
+        real_run = batch.run
+        try:
+            conn = db.connect()
+            posts = [{"caption": "great tacos"}, {"caption": "thanks for hosting us #ad"}]
+            for h, f in (("good.eater", 9000), ("tiny", 10)):
+                db.upsert_candidate(conn, h, "austin", {"url": "https://x", "quote": None,
+                                                        "polarity": "recommended", "angle": "press"}, "t")
+                db.set_candidate(conn, h, "austin", status="fetched", followers=f,
+                                 profile=json.dumps({"handle": h, "bio": "", "posts": posts}))
+            conn.commit()
+            seen = {}
+            def fake_run(reqs, kind, refs=None, **kw):
+                seen["n"], seen["kind"] = len(reqs), kind
+                seen["model"] = reqs[0]["params"]["model"]
+                verdict = {"is_person": True, "is_food_reviewer": True, "home_city_match": True,
+                           "home_city": "Austin", "posts": [
+                               {"i": 0, "hosted_signal": False, "disclosed": False, "local": True},
+                               {"i": 1, "hosted_signal": True, "disclosed": True, "local": True}]}
+                msg = NS(stop_reason="end_turn", content=[NS(type="text", text=json.dumps(verdict))])
+                return {r["custom_id"]: (msg, None) for r in reqs}
+            batch.run = fake_run
+            score.score_profile = lambda *a, **k: (_ for _ in ()).throw(AssertionError("direct call"))
+            cli.cmd_score(conn, "austin")
+            assert seen == {"n": 2, "kind": "score", "model": "claude-sonnet-5-5"}, seen
+            st = {r["handle"]: (r["status"], r["reason"]) for r in conn.execute(
+                "SELECT handle, status, reason FROM candidates")}
+            assert st["good.eater"] == ("ranked", None), st
+            assert st["tiny"][0] == "rejected" and "follower floor" in st["tiny"][1], st
+        finally:
+            batch.run = real_run
+            os.chdir(cwd)
+            del os.environ["REELS_DB"]
+
+
+def test_frames_command_uses_the_batch() -> None:
+    from ingest import cli, frames
+    saved = (cli.frames_todo, cli.prepare_frames, cli.store_frames, frames.pick_params, batch.run)
+    try:
+        rows = [{"id": i, "shortcode": f"S{i}"} for i in range(5)]
+        cli.frames_todo = lambda *a, **k: rows
+        # reel 0 needs no model call; the rest do
+        cli.prepare_frames = lambda conn, row, model, force: (
+            ("strip-only", None) if row["id"] == 0 else (None, {"args": (row["shortcode"],)}))
+        frames.pick_params = lambda sc, model=None: {"model": "claude-sonnet-5", "sc": sc}
+        sent, stored = {}, []
+        def fake_run(reqs, kind, refs=None, **kw):
+            sent["n"], sent["kind"] = len(reqs), kind
+            ok = NS(stop_reason="end_turn", content=[NS(type="text", text='{"picks": []}')])
+            return {r["custom_id"]: ((None, "expired") if r["params"]["sc"] == "S3" else (ok, None))
+                    for r in reqs}
+        batch.run = fake_run
+        cli.store_frames = lambda conn, row, ctx, reply, model: stored.append(row["shortcode"]) or "done"
+        cli.FRAMES_BATCH_CHUNK = 10
+        cli.cmd_frames(None, None, None, False, None)
+        assert sent == {"n": 4, "kind": "frames"}, sent
+        assert stored == ["S1", "S2", "S4"], stored
+    finally:
+        cli.frames_todo, cli.prepare_frames, cli.store_frames, frames.pick_params, batch.run = saved
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+    print("batch checks passed")
