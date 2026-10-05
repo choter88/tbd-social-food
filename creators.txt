@@ -13,7 +13,7 @@ hangrykorean_la
 grubwithgreg
 laoc.eats
 eatitkatie
-seoulmanincali
+# seoulmanincali  (taken down 2026-10-05 at his management's request -- do not re-add)
 phatvicktv
 birdskitchen
 dinewithchey
