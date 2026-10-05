@@ -73,6 +73,7 @@ class _Resp:
     def __init__(self, text, stop):
         self.content = [type("B", (), {"type": "text", "text": text})()]
         self.stop_reason = stop
+        self.model, self.usage = "claude-opus-5-5", None
 
 
 class _Client:
@@ -81,8 +82,10 @@ class _Client:
     def __init__(self, fits):
         self.fits, self.calls = fits, []
         self.messages = self
+        self.beta = self      # discover.create calls client.beta.messages.create
 
     def create(self, **kw):
+        assert kw.get("fallbacks") == "default" and kw["model"] == "claude-opus-5-5", kw
         notes = kw["messages"][0]["content"]
         pages = notes.split(PAGE_SEP)
         self.calls.append(len(pages))

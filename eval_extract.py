@@ -45,6 +45,13 @@ VARIANTS = {
                label="Haiku + few-shot, cached, 800px"),
     "v3": dict(model="claude-haiku-4-5", height=600, fewshot=False, cache=False,
                label="Haiku, as-is, 600px"),
+    # 2026-10-05 cost pass: production as it runs (few-shot system prompt,
+    # cached) at its 800px frames, and the same at 640px -- frames are ~46%
+    # of an extraction's price and scale with pixel area.
+    "p800": dict(model="claude-haiku-4-5", height=800, fewshot=True, cache=True,
+                 label="Production: Haiku + few-shot, cached, 800px"),
+    "p640": dict(model="claude-haiku-4-5", height=640, fewshot=True, cache=True,
+                 label="Production at 640px"),
 }
 # $/MTok, first-party. Cache write 1.25x in, cache read 0.1x in.
 PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-5": (2.0, 10.0), "claude-opus-5": (5.0, 25.0)}
@@ -240,10 +247,11 @@ def judge_prompt(caption, transcript, a_json, b_json):
 
 def cmd_judge(a):
     load_dotenv()
-    if a.variant == "baseline":
-        sys.exit("baseline is the reference; judge the other variants against it")
+    ref_name = getattr(a, "ref", None) or "baseline"
+    if a.variant == ref_name:
+        sys.exit(f"{ref_name} is the reference; judge the other variants against it")
     out = ROOT / a.variant; res = out / "results.jsonl"
-    base_out = ROOT / "baseline" / "outputs"
+    base_out = ROOT / ref_name / "outputs"
     rows = [json.loads(l) for l in res.open() if l.strip()]
     conn = db.connect(); client = anthropic.Anthropic(max_retries=3)
     rng = random.Random(a.seed); n = 0
@@ -418,6 +426,7 @@ if __name__ == "__main__":
     r.add_argument("--allow-unverified", action="store_true")
     j = sub.add_parser("judge"); j.add_argument("--variant", required=True, choices=VARIANTS)
     j.add_argument("--seed", type=int, default=7)
+    j.add_argument("--ref", choices=VARIANTS, help="reference variant (default: baseline)")
     for name in ("cost", "tokens", "selfcheck", "state", "regrade"):
         sub.add_parser(name)
     args = ap.parse_args()

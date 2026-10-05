@@ -18,7 +18,20 @@ import os
 
 import anthropic
 
-from .discover import model_id
+from . import usage
+from .discover import FALLBACK_BETA
+
+
+# Sonnet 5.5 since 2026-10-05, at half Opus 5.5's price. On 30 scored
+# profiles it matched Opus 5's keep/reject on 27 (Opus 5 re-run against
+# itself: 28; Opus 5.5: 24). It counts hosted and disclosed posts a little
+# differently (mean disclosure-rate gap 0.30 vs Opus 5's own 0.08 noise), so
+# rankings from here on lean slightly differently from earlier rounds.
+DEFAULT_MODEL = "claude-sonnet-5-5"
+
+
+def model_id() -> str:
+    return os.environ.get("SCORE_MODEL", DEFAULT_MODEL)
 
 # Below this the account is probably dormant or brand new. Above it, size
 # is only the last tiebreaker.
@@ -91,14 +104,28 @@ def _prompt(profile: dict, city: str) -> str:
     return "\n".join(lines)
 
 
-def score_profile(profile: dict, city: str, *, client=None) -> dict:
+def score_params(profile: dict, city: str, model: str | None = None) -> dict:
+    """The request for one profile -- shared by the direct call and the Batch
+    API path (cli.cmd_score), so both ask exactly the same thing."""
+    return dict(model=model or model_id(), max_tokens=8000, system=SYSTEM,
+                messages=[{"role": "user", "content": _prompt(profile, city)}],
+                output_config={"format": {"type": "json_schema", "schema": SCORE_SCHEMA},
+                               "effort": "low"})
+
+
+def parse_reply(content) -> dict:
+    return json.loads(next(b.text for b in content if b.type == "text"))
+
+
+def score_profile(profile: dict, city: str, *, client=None, model: str | None = None) -> dict:
+    """One profile, now, with the refusal fallback. Logged to api_calls."""
     client = client or anthropic.Anthropic()
-    resp = client.messages.create(
-        model=model_id(), max_tokens=8000, system=SYSTEM,
-        messages=[{"role": "user", "content": _prompt(profile, city)}],
-        output_config={"format": {"type": "json_schema", "schema": SCORE_SCHEMA},
-                       "effort": "low"})
-    return json.loads(next(b.text for b in resp.content if b.type == "text"))
+    resp = client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default",
+                                       **score_params(profile, city, model))
+    usage.record("score", resp.model, resp.usage, ref=city)
+    if resp.stop_reason == "refusal":
+        raise RuntimeError("scoring declined")
+    return parse_reply(resp.content)
 
 
 def summarize(profile: dict, verdict: dict) -> dict:

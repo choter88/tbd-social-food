@@ -20,8 +20,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import (breaker, collect, contacts, db, discover, extract, fetch, frames,
-               geocode, pace, profiles, reelpage, score, sheet, transcribe)
+from . import (batch, breaker, collect, contacts, db, discover, extract, extract_batch,
+               fetch, frames, geocode, pace, profiles, reelpage, score, sheet,
+               transcribe, usage)
 
 
 def now_iso() -> str:
@@ -145,6 +146,13 @@ def finish_one(conn, url: str, post: dict, src: Path, ts: str) -> None:
         say(f"{tag}low_content: transcript under 50 chars (music-only reel?)")
     # Extraction still runs on low-content reels: the caption and on-screen
     # text often name the restaurant and location even when nobody speaks.
+    # Through the Batch API by default, at half price: queued here, submitted
+    # and collected between bouts (extract_batch.tick), drained before the
+    # nightly publish. EXTRACT_BATCH=0 extracts now, as before 2026-10-05.
+    if os.environ.get("EXTRACT_BATCH", "1") != "0":
+        extract_batch.enqueue(conn, post_id)
+        say(f"{tag}queued for batch extraction")
+        return
     frames = fetch.sample_frames(video, meta.get("duration") or 0)
     run_extraction(conn, post_id, common["caption"], transcript, frames, tag,
                    language=language)
@@ -164,7 +172,7 @@ def run_extraction(conn, post_id: int, caption, transcript, frames,
                    tag: str = "   ", language: str | None = None) -> None:
     try:
         data, raw, model = extract.extract(caption, transcript, frames,
-                                           language=language)
+                                           language=language, log_ref=str(post_id))
     except Exception as e:
         # No attempts bump: extraction failing is our side (an API outage, a
         # billing lapse, a prompt that needs more tokens), and the fix is
@@ -958,10 +966,26 @@ def cmd_score(conn, city: str) -> None:
     name = discover.city_name(city)
     rows = db.candidates(conn, city, "fetched")
     print(f"[{city}] scoring {len(rows)} profiles", file=sys.stderr)
+    # Through the Batch API by default (half price; a round already takes
+    # days, an hour more is nothing). SCORE_BATCH=0 scores one by one, now.
+    verdicts = {}
+    if rows and os.environ.get("SCORE_BATCH", "1") != "0":
+        reqs = [{"custom_id": f"c{i}", "params": score.score_params(json.loads(r["profile"]), name)}
+                for i, r in enumerate(rows)]
+        got = batch.run(reqs, "score", refs={f"c{i}": city for i in range(len(rows))},
+                        log=lambda m: print(f"[{city}] {m}", file=sys.stderr))
+        for i, r in enumerate(rows):
+            msg, err = got.get(f"c{i}", (None, "missing from the batch results"))
+            if msg is not None and msg.stop_reason == "end_turn":
+                verdicts[r["handle"]] = score.parse_reply(msg.content)
+            else:
+                verdicts[r["handle"]] = RuntimeError(err or f"stop_reason {msg.stop_reason}")
     for r in rows:
         profile = json.loads(r["profile"])
         try:
-            verdict = score.score_profile(profile, name)
+            verdict = verdicts.get(r["handle"]) or score.score_profile(profile, name)
+            if isinstance(verdict, Exception):
+                raise verdict
         except Exception as e:
             print(f"@{r['handle']}: score failed -- {e}", file=sys.stderr)
             continue
@@ -1357,6 +1381,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
                 fetched_total += done
                 taken = set(chunk)
                 pool = [u for u in pool if u not in taken]
+            # this bout's reels into a batch, and any batch that has ended stored
+            extract_batch.tick(conn, say=lambda m: print(m, file=sys.stderr))
 
             if not (plan or pool):
                 break
@@ -1630,11 +1656,26 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
     Returns a one-word outcome for the run summary. Never raises: one bad
     reel must not end a run that has hours of others to get through.
     """
+    outcome, ctx = prepare_frames(conn, row, model, force)
+    if ctx is None:
+        return outcome
+    try:
+        raw_reply, _ = frames.pick(*ctx["args"], model, log_ref=row["shortcode"])
+    except Exception as e:
+        print(f"   pick failed: {e}")
+        return "failed"
+    return store_frames(conn, row, ctx, raw_reply, model)
+
+
+def prepare_frames(conn, row, model: str | None, force: bool):
+    """Steps 1-2 (strip, transcript) and the model question for step 3.
+    Returns (outcome, None) when no model call is needed, else
+    (None, ctx) with ctx["args"] for frames.pick / frames.pick_params."""
     sc, pid = row["shortcode"], row["id"]
     video = fetch.video_path(sc)
     have_strip = frames.strip_is_complete(sc, row["duration_seconds"])
     if video is None and not have_strip:
-        return "skipped"
+        return "skipped", None
 
     # 1. the archive strip -- the thing that replaces the video
     if video is not None and (force or not have_strip):
@@ -1642,7 +1683,7 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
             frames.build_strip(video, sc)
         except Exception as e:
             print(f"   strip failed: {e}")
-            return "failed"
+            return "failed", None
 
     # 2. the transcript with timestamps
     if row["segments"] is None and not row["low_content"] and video is not None:
@@ -1660,14 +1701,14 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
             print(f"   transcript failed: {e}")
 
     if row["content_type"] not in frames.PUBLISHED_TYPES:
-        return "strip-only"
+        return "strip-only", None
     items = db.latest_items(conn, pid)
     if not items:
-        return "strip-only"
+        return "strip-only", None
     if not force:
         st = db.frame_state(conn, pid)
         if st["has_post_frames"] and not st["missing_items"]:
-            return "done"
+            return "done", None
 
     # 3. the model call
     times = frames.model_times(row["duration_seconds"])
@@ -1688,12 +1729,18 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
     names = list(by_name)          # dicts preserve insertion order
     dishes = [{"name": n, "quote": quotes.get(n, "")} for n in names]
     try:
-        raw_reply, _ = frames.pick(row["caption"], segs, dishes,
-                                   frames.model_frames(video, times, sc), model)
+        shots = frames.model_frames(video, times, sc)
     except Exception as e:
-        print(f"   pick failed: {e}")
-        return "failed"
+        print(f"   frames failed: {e}")
+        return "failed", None
+    return None, {"args": (row["caption"], segs, dishes, shots),
+                  "names": names, "by_name": by_name, "times": times}
 
+
+def store_frames(conn, row, ctx, raw_reply, model: str | None) -> str:
+    """Step 3's answer, stored: the dish frames, hero and venue."""
+    sc, pid = row["shortcode"], row["id"]
+    names, by_name, times = ctx["names"], ctx["by_name"], ctx["times"]
     out = frames.normalize(raw_reply, names, times)
     rows, kept = [], 0
     for p in out["picks"]:
@@ -1717,8 +1764,12 @@ def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
     return "done"
 
 
+FRAMES_BATCH_CHUNK = int(os.environ.get("FRAMES_BATCH_CHUNK", "150"))
+
+
 def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
-               model: str | None, everything: bool = False) -> None:
+               model: str | None, everything: bool = False,
+               published: str | None = None) -> None:
     """Strip, transcribe and frame every reel that still needs it.
 
     This is the last pass over the stored videos: after it, `prune --videos`
@@ -1736,10 +1787,42 @@ def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
              "reels with a geocoded place")
     print(f"{len(todo)} reels to process with {mid} ({scope})")
     tally = {}
-    for i, row in enumerate(todo, 1):
-        print(f"[{i}/{len(todo)}] {row['shortcode']}", flush=True)
-        outcome = run_frames_for_post(conn, row, model, force)
-        tally[outcome] = tally.get(outcome, 0) + 1
+    # Through the Batch API by default, at half price: no one waits on a
+    # backfill. A chunk of reels is prepared (strip, transcript, frames),
+    # sent, waited on and stored before the next, so memory stays bounded
+    # and an interrupted run loses at most one chunk. FRAMES_BATCH=0 (or a
+    # single --post-id) calls the model one reel at a time, now.
+    if os.environ.get("FRAMES_BATCH", "1") != "0" and post_id is None:
+        for start in range(0, len(todo), FRAMES_BATCH_CHUNK):
+            chunk, ready = todo[start:start + FRAMES_BATCH_CHUNK], {}
+            for i, row in enumerate(chunk, start + 1):
+                print(f"[{i}/{len(todo)}] {row['shortcode']}", flush=True)
+                outcome, ctx = prepare_frames(conn, row, model, force)
+                if ctx is None:
+                    tally[outcome] = tally.get(outcome, 0) + 1
+                else:
+                    ready[f"f{row['id']}"] = (row, ctx)
+            if not ready:
+                continue
+            reqs = [{"custom_id": cid, "params": frames.pick_params(*ctx["args"], model)}
+                    for cid, (row, ctx) in ready.items()]
+            got = batch.run(reqs, "frames", refs={cid: r["shortcode"] for cid, (r, _) in ready.items()})
+            for cid, (row, ctx) in ready.items():
+                msg, err = got.get(cid, (None, "missing from the batch results"))
+                try:
+                    if msg is None:
+                        raise RuntimeError(err)
+                    raw_reply, _ = frames.finish(msg)
+                    outcome = store_frames(conn, row, ctx, raw_reply, model)
+                except Exception as e:
+                    print(f"   {row['shortcode']}: pick failed: {e}")
+                    outcome = "failed"
+                tally[outcome] = tally.get(outcome, 0) + 1
+    else:
+        for i, row in enumerate(todo, 1):
+            print(f"[{i}/{len(todo)}] {row['shortcode']}", flush=True)
+            outcome = run_frames_for_post(conn, row, model, force)
+            tally[outcome] = tally.get(outcome, 0) + 1
     print("\n" + ", ".join(f"{n} {k}" for k, n in sorted(tally.items())))
 
 
@@ -2061,6 +2144,15 @@ def main() -> None:
                    help="ignored: reels are fetched in the anonymous browser "
                         "profile; kept so old commands still parse")
 
+    p = sub.add_parser("extract-batch",
+                       help="submit queued reels to the Batch API and store finished results")
+    p.add_argument("--drain", action="store_true",
+                   help="keep going until the queue is empty (or --timeout)")
+    p.add_argument("--timeout", type=int, default=3600, help="seconds, with --drain")
+
+    p = sub.add_parser("usage", help="Claude API spend by kind and model, from api_calls")
+    p.add_argument("--days", type=int, default=7)
+
     p = sub.add_parser("reextract", help="re-run extraction over stored transcripts")
     p.add_argument("--post-id", type=int, help="re-extract a single post by id")
     p.add_argument("--failed", action="store_true",
@@ -2290,6 +2382,16 @@ def main() -> None:
                 process_url(conn, args.url, page)
         elif args.cmd == "batch":
             cmd_batch(conn, args.file, args.force)
+        elif args.cmd == "extract-batch":
+            say_ = lambda m: print(m, flush=True)
+            if args.drain:
+                q, s = extract_batch.drain(conn, timeout_s=args.timeout, say=say_)
+            else:
+                extract_batch.tick(conn, say=say_)
+                q, s = extract_batch.counts(conn)
+            print(f"extraction queue: {q} unsubmitted, {s} running")
+        elif args.cmd == "usage":
+            print(usage.summary(args.days))
         elif args.cmd == "reextract":
             cmd_reextract(conn, args.post_id, args.failed, args.missing)
         elif args.cmd == "status":

@@ -30,9 +30,25 @@ from pathlib import Path
 
 import anthropic
 
-from . import pace
+from . import pace, usage
 
-DEFAULT_MODEL = "claude-opus-5"
+# Opus 5.5 since 2026-10-05: the Opus 5 work at 20% lower prices. Its effort
+# defaults to medium (Opus 5's was high), so every call sets it explicitly.
+DEFAULT_MODEL = "claude-opus-5-5"
+# On a refusal the API re-runs the request on a fallback model inside the
+# same call ("default" routes by refusal category). Not on the Batch API.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+
+def create(client, kind, ref=None, **kw):
+    """messages.create on the discovery model, with the refusal fallback,
+    logged to api_calls."""
+    resp = client.beta.messages.create(betas=[FALLBACK_BETA], fallbacks="default", **kw)
+    usage.record(kind, resp.model, resp.usage, ref=ref)
+    if resp.stop_reason == "refusal":   # declined by the whole fallback chain
+        raise RuntimeError("%s declined (%s)" % (kind, getattr(
+            getattr(resp, "stop_details", None), "category", None)))
+    return resp
 
 # slug -> how the metro is written in a search query. The slug is what the
 # CLI takes and what candidates.city stores.
@@ -184,8 +200,8 @@ def find_pages(slug: str, angle: str, *, client=None) -> list[str]:
     # Server tools run a sampling loop capped at 10 iterations; past that the
     # turn pauses and is resumed by sending the same conversation back.
     for _ in range(MAX_PAUSES + 1):
-        resp = client.messages.create(model=model_id(), max_tokens=4000,
-                                      tools=tools, messages=messages)
+        resp = create(client, "discover_search", ref=slug, model=model_id(), max_tokens=4000,
+                      tools=tools, messages=messages, output_config={"effort": "medium"})
         if resp.stop_reason != "pause_turn":
             break
         messages.append({"role": "assistant", "content": resp.content})
@@ -320,7 +336,8 @@ PARSE_SYSTEM = (
 
 def _parse_once(notes: str, client) -> list[dict] | None:
     """One structured-output call. None if the answer was cut off."""
-    resp = client.messages.create(
+    resp = create(
+        client, "discover_parse",
         model=model_id(), max_tokens=16000, system=PARSE_SYSTEM,
         messages=[{"role": "user", "content": notes or "(no notes)"}],
         output_config={"format": {"type": "json_schema", "schema": FINDINGS_SCHEMA},
@@ -404,7 +421,8 @@ def prefilter(rows: list[dict], city: str, *, client=None) -> list[dict]:
         for r in batch:
             quotes = [s.get("quote") for s in json.loads(r["sources"]) if s.get("quote")]
             lines.append(f"@{r['handle']}: " + (" / ".join(quotes) or "(no quotes)"))
-        resp = client.messages.create(
+        resp = create(
+            client, "prefilter", ref=city,
             model=model_id(), max_tokens=8000, system=PREFILTER_SYSTEM,
             messages=[{"role": "user",
                        "content": f"CITY: {city}\n\n" + "\n".join(lines)}],

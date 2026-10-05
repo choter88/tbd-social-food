@@ -21,6 +21,8 @@ from pathlib import Path
 
 import anthropic
 
+from . import usage
+
 DEFAULT_MODEL = "claude-haiku-4-5"
 
 _nullable_str = {"type": ["string", "null"]}
@@ -306,7 +308,7 @@ def extract(caption: str | None, transcript: str | None,
             frames: list[bytes] = (), *, model: str | None = None,
             system: str | None = None, cache: bool = True,
             effort: str | None = None, meta: dict | None = None,
-            language: str | None = None) -> tuple[dict, str, str]:
+            language: str | None = None, log_ref: str | None = None) -> tuple[dict, str, str]:
     """Returns (parsed fields, raw model response text, model id).
 
     frames are JPEG bytes from fetch.sample_frames(); an empty list is fine
@@ -324,35 +326,16 @@ def extract(caption: str | None, transcript: str | None,
     numbers a cost comparison has to be derived from, never estimated.
     Production passes none of them and behaves exactly as before.
     `language` is whisper's code for the spoken language, when known.
+    `log_ref`, when given, logs the call's usage to api_calls under it.
     """
     client = anthropic.Anthropic()  # reads ANTHROPIC_API_KEY from env
-    content = [
-        {"type": "image",
-         "source": {"type": "base64", "media_type": "image/jpeg",
-                    "data": base64.standard_b64encode(f).decode()}}
-        for f in frames
-    ]
-    content.append({"type": "text", "text": user_text(caption, transcript, language)})
-    mid = model or model_id()
-    sys_text = system if system is not None else SYSTEM
-    # A cache marker below the model's minimum prefix is a silent no-op
-    # (Haiku 4.5: 4096 tokens), so it is opt-in and the caller verifies via
-    # meta["usage"]["cache_read_input_tokens"] rather than trusting it.
-    sys_param = ([{"type": "text", "text": sys_text,
-                   "cache_control": {"type": "ephemeral"}}] if cache else sys_text)
-    out_cfg = {"format": {"type": "json_schema", "schema": SCHEMA}}
-    if effort:
-        out_cfg["effort"] = effort
+    params = request_params(caption, transcript, frames, model=model, system=system,
+                            cache=cache, effort=effort, language=language)
+    mid = params["model"]
     t0 = time.monotonic()
-    resp = client.messages.create(
-        model=mid,
-        # Round-ups can name ~10 restaurants each with their own items and
-        # verbatim evidence spans, so this needs generous headroom.
-        max_tokens=8000,
-        system=sys_param,
-        messages=[{"role": "user", "content": content}],
-        output_config=out_cfg,
-    )
+    resp = client.messages.create(**params)
+    if log_ref is not None:
+        usage.record("extract", resp.model, resp.usage, ref=log_ref)
     if meta is not None:
         u = resp.usage
         meta.update({
@@ -362,10 +345,43 @@ def extract(caption: str | None, transcript: str | None,
                       "cache_read_input_tokens": getattr(u, "cache_read_input_tokens", 0) or 0,
                       "cache_creation_input_tokens": getattr(u, "cache_creation_input_tokens", 0) or 0},
         })
-    if resp.stop_reason == "max_tokens":
+    data, raw = finish(resp, caption, transcript)
+    return data, raw, mid
+
+
+def request_params(caption, transcript, frames=(), *, model=None, system=None,
+                   cache=True, effort=None, language=None) -> dict:
+    """The Messages API request for one reel -- shared by extract() and the
+    Batch API path (extract_batch), so both ask exactly the same thing."""
+    content = [
+        {"type": "image",
+         "source": {"type": "base64", "media_type": "image/jpeg",
+                    "data": base64.standard_b64encode(f).decode()}}
+        for f in frames
+    ]
+    content.append({"type": "text", "text": user_text(caption, transcript, language)})
+    sys_text = system if system is not None else SYSTEM
+    # A cache marker below the model's minimum prefix is a silent no-op
+    # (Haiku 4.5: 4096 tokens), so it is opt-in and the caller verifies via
+    # meta["usage"]["cache_read_input_tokens"] rather than trusting it.
+    sys_param = ([{"type": "text", "text": sys_text,
+                   "cache_control": {"type": "ephemeral"}}] if cache else sys_text)
+    out_cfg = {"format": {"type": "json_schema", "schema": SCHEMA}}
+    if effort:
+        out_cfg["effort"] = effort
+    # Round-ups can name ~10 restaurants each with their own items and
+    # verbatim evidence spans, so this needs generous headroom.
+    return dict(model=model or model_id(), max_tokens=8000, system=sys_param,
+                messages=[{"role": "user", "content": content}], output_config=out_cfg)
+
+
+def finish(message, caption, transcript) -> tuple[dict, str]:
+    """(normalized fields, raw JSON text) from a response message, direct or
+    from a batch."""
+    if message.stop_reason == "max_tokens":
         raise RuntimeError("model response truncated at max_tokens")
-    raw = next(b.text for b in resp.content if b.type == "text")
-    return normalize(json.loads(raw), caption, transcript), raw, mid
+    raw = next(b.text for b in message.content if b.type == "text")
+    return normalize(json.loads(raw), caption, transcript), raw
 
 
 def user_text(caption: str | None, transcript: str | None,
