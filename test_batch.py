@@ -143,6 +143,16 @@ def test_frames_command_uses_the_batch() -> None:
         cli.frames_todo, cli.prepare_frames, cli.store_frames, frames.pick_params, batch.run = saved
 
 
+def test_why_names_the_cause() -> None:
+    try:
+        try:
+            raise OSError(54, "Connection reset by peer")
+        except OSError as e:
+            raise RuntimeError("Connection error.") from e
+    except RuntimeError as e:
+        assert batch.why(e) == "Connection error. <- ConnectionResetError: [Errno 54] Connection reset by peer", batch.why(e)
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

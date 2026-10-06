@@ -146,7 +146,7 @@ def tick(conn, client=None, say=print) -> None:
         collect(conn, client, say)
         submit(conn, client, say)
     except Exception as e:
-        say(f"   extraction batch: {str(e)[:200]} -- retrying next bout")
+        say(f"   extraction batch: {batch.why(e)} -- retrying next bout")
 
 
 def drain(conn, client=None, timeout_s=3600, say=print) -> tuple[int, int]:

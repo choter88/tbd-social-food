@@ -41,13 +41,28 @@ def pack(requests, max_bytes=MAX_BYTES):
     return out
 
 
-def submit(client, requests, max_bytes=MAX_BYTES) -> list[tuple[str, list[str]]]:
-    """Create one batch per pack: [(batch id, its custom ids)]. A short
-    timeout and retries: an upload that stalls is cut and sent again, not
-    waited on."""
+def submit(client, requests, max_bytes=None):
+    """Create one batch per pack, yielding (batch id, its custom ids) as each
+    is created. A short timeout and retries: an upload that stalls is cut and
+    sent again, not waited on.
+
+    A generator so the caller records each batch before the next upload
+    starts. It returned a finished list once, and when a later pack failed
+    to upload the exception took the earlier, already-created batches' ids
+    with it: on 2026-10-05 every tick re-sent the same first pack, about 50
+    paid batches whose results nothing ever collected."""
     c = client.with_options(timeout=180.0, max_retries=4)
-    return [(c.messages.batches.create(requests=p).id, [r["custom_id"] for r in p])
-            for p in pack(requests, max_bytes)]
+    for p in pack(requests, max_bytes or MAX_BYTES):
+        yield c.messages.batches.create(requests=p).id, [r["custom_id"] for r in p]
+
+
+def why(e: BaseException) -> str:
+    """An exception and what caused it: the SDK's "Connection error." alone
+    says nothing about whether the uplink reset, DNS failed, or TLS broke."""
+    out, seen = str(e) or type(e).__name__, e
+    while (seen := seen.__cause__ or seen.__context__) is not None:
+        out += f" <- {type(seen).__name__}: {seen}"
+    return out[:400]
 
 
 def ended(client, batch_id) -> bool:
@@ -73,7 +88,16 @@ def results(client, batch_id, kind, refs=None):
 def run(requests, kind, refs=None, *, client=None, timeout_s=24 * 3600, log=print):
     """Submit and wait: {custom_id: (message or None, error or None)}."""
     client = client or anthropic.Anthropic()
-    ids = [b for b, _ in submit(client, requests)]
+    ids = []
+    try:
+        for b, _ in submit(client, requests):
+            ids.append(b)
+    except Exception as e:
+        # the batches already created are paid for: wait for those, and
+        # the requests that never went out come back missing
+        if not ids:
+            raise
+        log(f"{kind}: upload stopped after {len(ids)} batch(es): {why(e)}")
     log(f"{kind}: {len(requests)} requests in {len(ids)} batch(es)")
     out, pending, start = {}, list(ids), time.monotonic()
     while pending:

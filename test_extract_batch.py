@@ -95,6 +95,37 @@ def test_failures_retry_then_give_up() -> None:
             del os.environ["REELS_DB"]
 
 
+def test_upload_failure_keeps_earlier_batches() -> None:
+    """A later pack failing to upload must not lose the batches already
+    created: they are paid for, and their reels must not be sent again."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            conn, ids = setup(tmp)
+            c = FakeClient()
+            real = c.messages.batches.create
+            def create(requests):
+                if c.messages.batches.created:
+                    raise ConnectionError("Connection error.")
+                return real(requests)
+            c.messages.batches.create = create
+            budget, batch.MAX_BYTES = batch.MAX_BYTES, 1     # one reel per batch
+            said = []
+            try:
+                extract_batch.tick(conn, c, say=said.append)
+            finally:
+                batch.MAX_BYTES = budget
+            assert extract_batch.counts(conn) == (2, 1), extract_batch.counts(conn)
+            assert "Connection error." in said[-1], said
+            # the next tick sends only the two that never went out
+            c.messages.batches.create = real
+            extract_batch.tick(conn, c, say=said.append)
+            assert [len(b) for b in c.messages.batches.created] == [1, 2], c.messages.batches.created
+            extract_batch.collect(conn, c, say=said.append)
+            assert extract_batch.counts(conn) == (0, 0)
+        finally:
+            del os.environ["REELS_DB"]
+
+
 def test_tick_never_raises() -> None:
     class Broken:
         def with_options(self, **kw):
