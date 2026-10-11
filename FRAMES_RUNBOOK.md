@@ -1,146 +1,182 @@
 # Running the frames pass on the mini
 
-> **Status: off.** The nightly job does not run this. The code is complete
-> and tested; `run-ingest.sh` skips it unless `RUN_FRAMES=1` is set, because
-> it costs a model call per reel. Everything below is how to turn it on when
-> you want it. Nothing here happens on its own.
+> **Status (2026-10-10): the backfill is running by hand** (`frames.log`),
+> beside a recategorization of the reels not on the map (`recategorize.log`).
+> The nightly job still does not run the frames pass: `publish.sh` skips it
+> unless `RUN_FRAMES=1` is set, because it costs a model call per reel.
+> Nothing here deletes a video on its own -- `prune --videos` is run by hand.
 
-The last read of every stored video: a 1 fps archive strip, a transcript with
-timestamps, and one frame per dish. After it, the videos can be deleted.
+For every reel on the map: one frame per dish, plus a hero and a venue
+frame, picked by Claude (Sonnet 5.5, effort medium, through the Batch API
+with the shared prompt cached) and cut from the video at full size into
+`media/frames/<shortcode>/<dish-slug>.jpg`. Reels ingested before
+timestamps were stored are transcribed once more on the way.
+
+"On the map" is the site's own last build, `../nomnom-publish/src/places.json`
+(`--published`). Our geocoded-place test is the fallback and is a poor
+stand-in: on 2026-10-10 it missed 7,802 published reels (the site places
+some restaurants by ZIP or city centroid) and included 1,232 it does not
+publish.
 
 Run this on the machine that holds the full corpus
 (`/Users/choclaw/tbd-social-food`), not on a laptop with a partial copy.
 
-## 1. Get the code
+## 1. Pre-flight
 
 ```bash
-cd /Users/choclaw/tbd-social-food
-git fetch origin
-git checkout dish-frames        # or: git merge origin/dish-frames
-```
-
-No new dependencies. The database migrates itself (v11 -> v12) on the next
-`ingest` command; it is additive and keeps every existing row.
-
-## 2. Pre-flight
-
-```bash
+cd /Users/choclaw/tbd-social-food && source .venv/bin/activate
 which ffmpeg whisper-cli                     # both must resolve
 ls models/ggml-large-v3-turbo.bin            # whisper weights
 grep -q 'ANTHROPIC_API_KEY=.' .env && echo 'api key present'
-source .venv/bin/activate && python test_frames.py
+python test_frames.py && python test_batch.py
 df -h .                                      # see the disk note below
 ```
 
-**Disk.** Strips run about 2.4 MB per 90-second reel, roughly 27 KB a frame.
-Budget **1.5 GB per thousand reels**, so about 8 GB for a 5,000-reel corpus.
-That is a quarter of what the videos take, and unlike the videos it is what
-every later feature reads. Check there is room before starting.
+**Disk.** The frames pass stores ~46 KB a frame, ~250 KB a reel: about
+**4.3 GB for the 17k reels on the map**. The site sync (`site-publish.sh`)
+hard-links them, so the second tree costs nothing. On 2026-10-10 the disk
+had 12 GB free and ingestion adds ~3.5 GB a day, so check first. One free
+win before starting: `ingest shrink --all` re-encodes the 434 videos (11 GB)
+a parsing bug left at 1080p, which frees about 8 GB.
 
-## 3. Count the work before paying for it
+## 2. Count the work before paying for it
 
 ```bash
-source .venv/bin/activate
 python - <<'PY'
 from ingest import cli, db, frames
 conn = db.connect()
-todo = cli.frames_todo(conn, None, None, False)
-calls = [r for r in todo if r['content_type'] in frames.PUBLISHED_TYPES
-         and db.latest_items(conn, r['id'])]
+todo = cli.frames_todo(conn, None, None, False, published="../nomnom-publish/src/places.json")
+calls = [r for r in todo if r['content_type'] in frames.PUBLISHED_TYPES and db.latest_items(conn, r['id'])]
 print(f"{len(todo)} reels need work; {len(calls)} of them need a model call")
-print(f"about ${len(calls) * 0.015:.0f} on Sonnet 5, roughly {len(calls) * 13 / 3600:.0f} hours")
+print(f"about ${len(calls) * 0.0096:.0f} on Sonnet 5.5 through the Batch API")
 PY
 ```
 
-## 4. Run it
+$0.0096 a reel (~$165 for the map) is the 2026-10-10 measurement scaled
+to the corpus average (48 s, 4.5 dishes), with the model shown every second
+of the reel -- twice the input of the old every-2-3-seconds sampling, and
+measurably better picks (`MAX_MODEL_FRAMES` in `ingest/frames.py`). Opus
+5.5 at effort low would be about twice that; Haiku 5.5 a twentieth, and
+unusable -- see the comparison in `ingest/frames.py`.
 
-Do **not** start this while the nightly job is running: `run-ingest.sh` holds
-`/tmp/reel-ingest.lock`, and `ingest frames` on its own does not take that
-lock, so the two would fetch and transcribe over each other.
+## 3. Run it
+
+Safe beside `ingest run`: it fetches nothing, and SQLite in WAL mode lets
+the two share reels.db. It does compete for CPU while it transcribes.
 
 ```bash
-ls -d /tmp/reel-ingest.lock 2>/dev/null && echo "nightly run in progress — wait" || echo "clear"
-
-caffeinate -i env PYTHONUNBUFFERED=1 .venv/bin/ingest frames >> frames.log 2>&1 &
+.venv/bin/ingest frames --published ../nomnom-publish/src/places.json --limit 20   # try a handful
+caffeinate -i env PYTHONUNBUFFERED=1 .venv/bin/ingest frames \
+    --published ../nomnom-publish/src/places.json >> frames.log 2>&1 &
 tail -f frames.log
+.venv/bin/ingest usage --days 1                # spend so far, and the cache-read share
 ```
 
-To hand it to the nightly job instead, once you are happy with a sample:
+Reels are prepared three at a time (`FRAMES_PREP_WORKERS`: whisper for
+the ~5,400 reels with no timestamps yet, then the frames), sent 150 to a
+chunk (`FRAMES_BATCH_CHUNK`), and up to four chunks wait on the Batch API at
+once (`FRAMES_INFLIGHT`) while the next is prepared; each is stored as it
+returns. Batches are polled with one listing call, not one call each.
 
-```bash
-RUN_FRAMES=1 ./run-ingest.sh      # one run
-```
+Safe to interrupt and rerun. A reel counts as done only once its rows and
+files exist, so a rerun resumes. Chunks in flight at a Ctrl+C are lost --
+paid for, and asked again by the next run.
 
-Set `RUN_FRAMES=1` in the launchd plist's `EnvironmentVariables` to make it
-part of every nightly run. Leaving it unset keeps it off.
+Other models, for a subset or a rerun: `--model claude-opus-5-5 --effort low`.
 
-Safe to interrupt and rerun. A post counts as done only once its rows and
-files all exist, so a killed run resumes rather than redoes, and a post that
-is re-extracted later comes back on its own.
+## 4. Nightly
 
-To try a handful first:
-
-```bash
-.venv/bin/ingest frames --limit 5
-```
+Set `RUN_FRAMES=1` in the publish job's environment (the
+`com.reelingest.publish` plist's `EnvironmentVariables`) once the backfill
+has finished. `publish.sh` then frames whatever the site's last build added
+-- a reel published tonight gets its frames tomorrow -- and `site-publish.sh`
+links `media/frames/` into the site checkout. Do not turn it on before the
+backfill: the publish would wait on every batch of 17k reels before it built
+the site.
 
 ## 5. Publish
 
-`run-ingest.sh` now does the frames pass and syncs `media/frames/` into the
-site checkout, so the next nightly run publishes them by itself. To push them
-sooner, by hand:
-
-```bash
-.venv/bin/ingest export-json  > ../nomnom/src/demo.json
-.venv/bin/ingest export-places > ../nomnom/src/places.tsv
-.venv/bin/ingest export-roster > ../nomnom/src/creators.txt
-rsync -a --delete media/frames/ ../nomnom/src/frames/
-cd ../nomnom && python3 src/export_db.py
-```
+The ingest side writes the frame path and confidence onto each dish in
+`demo.json` (`frame`, `frame_conf`). **The site side is not on the site
+repo's main yet**: `FRAME_MIN` and the dish `img` field live on its
+`dish-frames` branch (100e97a73). Until that merges, frames are produced and
+synced but not shown.
 
 Then, wherever the Supabase service key lives (NOT on a laptop):
 
 ```bash
-psql "$SUPABASE_DB_URL" -f supabase/schema.sql     # adds dishes.img + the `dish` bucket
+psql "$SUPABASE_DB_URL" -f supabase/schema.sql     # dishes.img + the `dish` bucket
 psql "$SUPABASE_DB_URL" -f supabase/serve.sql      # place_json returns img
 SUPABASE_URL=... SUPABASE_SERVICE_KEY=... python3 supabase/upload_frames.py
-SUPABASE_URL=... SUPABASE_SERVICE_KEY=... python3 supabase/seed_from_index.py
-python3 src/build_all.py
 ```
 
 `upload_frames.py` is incremental against `src/frames/.uploaded` and safe to
 rerun; a failure leaves the stamp alone so the next run retries.
 
-## 6. Only then, delete the videos
+## 6. The archive, and deleting the videos
 
-Irreversible. Instagram will not reliably serve these reels again.
+Once a reel has its transcript and -- if it is on the map -- its frames, the
+video can go, replaced by its archive: every second of the reel as one
+frame (HEVC at the video's own 800px) plus its audio (AAC 32 kbps mono), in
+`media/archive/<shortcode>.mp4`. Every stage that reads a video reads the
+archive once the video is gone -- the frames pass, transcription,
+`reextract` -- so another model, prompt or whisper can always run again.
+
+Measured 2026-10-10 on 30 published reels: the archive is ~29% of the
+video (24% picture, 5% audio), at the same fidelity as the per-second JPEGs
+it replaced (SSIM 0.964 against the original frame, vs 0.963), which took
+48%. Two frames a second would be 60% -- most of what deleting the video was
+meant to free.
 
 ```bash
-# back the archive up OFF this machine first — together these ARE the archive
-rsync -a reels.db media/strips/ /Volumes/<somewhere-else>/reel-archive/
-
-.venv/bin/ingest prune --videos --dry-run    # read the list
-.venv/bin/ingest prune --videos
+.venv/bin/ingest prune --videos --archive --published ../nomnom-publish/src/places.json --dry-run
+.venv/bin/ingest prune --videos --archive --published ../nomnom-publish/src/places.json   # IRREVERSIBLE
 ```
 
-A video is deleted only when all three hold: its transcript exists (or the
-reel has no speech), its strip is complete, and — for a content type the site
-publishes — every current dish has a frame row and the post has a hero/venue
-row. Anything short of that is kept and reported.
+`--archive` builds each ready reel's archive and then deletes its video,
+one reel at a time, so space frees as it goes -- there is no need for room
+for every archive up front. A video is deleted only when:
+
+- its archive reads back whole (one frame per whole second, audio present
+  when the video had it) -- checked again right before the delete;
+- if it is on the map (`--published`): it has a transcript with timestamps
+  (or no speech), every current dish has a frame row and the post a
+  hero/venue row -- its frames were cut from the original. A reel off the
+  map needs nothing more: if it ever gets there, its timestamps and frames
+  come from the archive;
+- its extraction is finished and it is not in `extract_queue`;
+- it was fetched more than 24 hours ago (`PRUNE_MIN_AGE_H`), so a worker in
+  `ingest run` is never reading it.
+
+Back up `reels.db`, `media/archive/` and `media/frames/` OFF this machine
+before (and after) a large prune: once the videos are gone, together they
+are the only copy, and Instagram will not reliably serve these reels again.
+
+```bash
+rsync -a reels.db media/archive media/frames /Volumes/<somewhere-else>/reel-archive/
+```
+
+## 7. Recategorizing the reels that are not on the map
+
+```bash
+.venv/bin/ingest reextract --off-map ../nomnom-publish/src/places.json --batch
+```
+
+Re-extracts every reel the site does not show with the current extraction
+model (Haiku 5.5), through the Batch API -- ~$10 for ~11.6k reels. A sample
+of 150 (2026-10-10) suggests ~1,000-1,300 of them come back with a
+restaurant and a city to geocode: 30% of the reels that named a restaurant
+without a city found one, but only 5% of `other` turned out to be reviews.
+The nightly geocode and site build then put whatever resolves on the map,
+and the nightly frames pass frames it. The old extraction stays in the
+table; the newest is the current one.
 
 ## Tuning after the fact
 
-`FRAME_MIN` in the site's `src/export_db.py` decides which stored frames are
-*published*. Every pick and its confidence stays in `reels.db` regardless, so
-raising or lowering it is a rebuild, never a re-run of this pass.
+`FRAME_MIN` in the site repo decides which stored frames are *published*.
+Every pick and its confidence stays in `reels.db` regardless, so raising or
+lowering it is a rebuild, never a re-run of this pass.
 
-**The model is not a one-way door either.** `ingest frames` rebuilds the
-model's input from the 1 fps strip when the video is gone, so a rerun on a
-different model works after `prune --videos` has deleted every original:
-
-    FRAMES_MODEL=claude-opus-5 .venv/bin/ingest frames --force --limit 50
-
-Sonnet 5 is the default on cost. Opus 5 is roughly 2.7x the price and is
-better on the hard reels -- the ones where the dish is ambiguous or the
-creator shows several at once. If the published frames disappoint, rerunning
-a subset on Opus costs only the calls, never a re-download.
+The model is not a one-way door either: `--force --model claude-opus-5-5
+--effort low --limit 50` reruns a subset, from the video or, once it is
+gone, from the archive.

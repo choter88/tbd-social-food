@@ -188,7 +188,43 @@ def main() -> None:
     # a url can be in both lists; it must still appear once
     assert len(next_chunk(["a"], ["a"], 20)) == 1
 
+    test_haiku_5_5_request()
     print("all checks passed")
+
+
+def test_haiku_5_5_request() -> None:
+    """Extraction runs on Haiku 5.5: effort is explicit (it thinks by
+    default, and thinking counts against max_tokens), the system prompt is
+    still the one cache breakpoint, and a refusal -- Haiku 5.5 has
+    classifiers and no server-side fallback -- fails loudly instead of being
+    read as an empty extraction. Haiku 4.5 rejects `effort`, so a request
+    for it (the eval's reference variants) carries none."""
+    import os
+    from types import SimpleNamespace as NS
+    from ingest import extract
+
+    os.environ.pop("EXTRACT_MODEL", None)
+    os.environ.pop("EXTRACT_EFFORT", None)
+    assert extract.model_id() == extract.DEFAULT_MODEL == "claude-haiku-5-5"
+    p = extract.request_params("cap", "said things")
+    assert p["model"] == "claude-haiku-5-5"
+    assert p["output_config"]["effort"] == extract.DEFAULT_EFFORT
+    assert p["max_tokens"] >= 16000
+    assert p["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert extract.request_params("c", "t", effort="medium")["output_config"]["effort"] == "medium"
+    os.environ["EXTRACT_EFFORT"] = "high"
+    try:
+        assert extract.request_params("c", "t")["output_config"]["effort"] == "high"
+    finally:
+        os.environ.pop("EXTRACT_EFFORT")
+    assert "effort" not in extract.request_params("c", "t", model="claude-haiku-4-5")["output_config"]
+
+    refused = NS(stop_reason="refusal", stop_details=NS(category="general_harms"), content=[])
+    try:
+        extract.finish(refused, "c", "t")
+        raise AssertionError("a refusal must raise")
+    except RuntimeError as e:
+        assert "declined" in str(e), e
 
 
 if __name__ == "__main__":

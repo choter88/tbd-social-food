@@ -19,6 +19,7 @@ import time
 import anthropic
 
 from . import batch, db, extract, fetch
+from .frames import archive_source
 
 TABLE = """CREATE TABLE IF NOT EXISTS extract_queue (
     post_id      INTEGER PRIMARY KEY REFERENCES posts(id),
@@ -60,7 +61,8 @@ def _request(conn, post_id):
                        "FROM posts WHERE id = ?", (post_id,)).fetchone()
     if row is None:
         return None
-    video = fetch.video_path(row["shortcode"])
+    # the archive keeps every second once the video is gone
+    video = fetch.video_path(row["shortcode"]) or archive_source(row["shortcode"])
     frames = fetch.sample_frames(video, row["duration_seconds"] or 0) if video else []
     return {"custom_id": f"p{post_id}",
             "params": extract.request_params(row["caption"], row["transcript"], frames,

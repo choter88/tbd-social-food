@@ -37,8 +37,19 @@ class FakeBatches:
         return NS(id=f"b{len(self.created)}")
 
     def retrieve(self, bid):
+        self.retrieves = getattr(self, "retrieves", 0) + 1
         self.looks[bid] = self.looks.get(bid, 0) + 1
         return NS(processing_status="ended" if self.looks[bid] > 1 else "in_progress")
+
+    def list(self, limit=20):
+        """Newest first, like the API; one call is a look at every batch."""
+        self.lists = getattr(self, "lists", 0) + 1
+        out = []
+        for i in range(len(self.created), 0, -1):
+            bid = f"b{i}"
+            self.looks[bid] = self.looks.get(bid, 0) + 1
+            out.append(NS(id=bid, processing_status="ended" if self.looks[bid] > 1 else "in_progress"))
+        return out
 
     def results(self, bid):
         for cid in self.created[int(bid[1:]) - 1]:
@@ -124,9 +135,10 @@ def test_frames_command_uses_the_batch() -> None:
         rows = [{"id": i, "shortcode": f"S{i}"} for i in range(5)]
         cli.frames_todo = lambda *a, **k: rows
         # reel 0 needs no model call; the rest do
-        cli.prepare_frames = lambda conn, row, model, force: (
-            ("strip-only", None) if row["id"] == 0 else (None, {"args": (row["shortcode"],)}))
-        frames.pick_params = lambda sc, model=None: {"model": "claude-sonnet-5", "sc": sc}
+        cli.prepare_frames = lambda conn, row, model, force, archive=False: (
+            ("no-dishes", None) if row["id"] == 0 else (None, {"args": (row["shortcode"],)}))
+        asked = []
+        frames.pick_params = lambda sc, model=None, **kw: asked.append(kw) or {"model": "m", "sc": sc}
         sent, stored = {}, []
         def fake_run(reqs, kind, refs=None, **kw):
             sent["n"], sent["kind"] = len(reqs), kind
@@ -139,8 +151,108 @@ def test_frames_command_uses_the_batch() -> None:
         cli.cmd_frames(None, None, None, False, None)
         assert sent == {"n": 4, "kind": "frames"}, sent
         assert stored == ["S1", "S2", "S4"], stored
+        # batched requests ask for the hour-long cache on the shared prefix
+        assert asked and all(kw.get("cache_ttl") == "1h" for kw in asked), asked
     finally:
         cli.frames_todo, cli.prepare_frames, cli.store_frames, frames.pick_params, batch.run = saved
+
+
+def test_poll_by_listing() -> None:
+    """Waiting on many batches costs one listing per poll, not one retrieve
+    per batch: 1 fps frames requests go ~2 to a 1.5 MB batch, so a frames
+    chunk is ~75 batches and four chunks in flight were ~300 calls every
+    30 seconds."""
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = str(Path(tmp) / "r.db")
+        saved = batch.POLL_S, batch.MAX_BYTES
+        batch.POLL_S, batch.MAX_BYTES = 0, batch.size(req(0, 10)) + 1   # one request per batch
+        try:
+            c = FakeClient(lambda cid: '{"ok": true}')
+            got = batch.run([req(i, 10) for i in range(6)], "frames", client=c, log=lambda m: None)
+            b = c.messages.batches
+            assert len(b.created) == 6 and len(got) == 6, (len(b.created), len(got))
+            assert getattr(b, "retrieves", 0) == 0, b.retrieves
+            assert b.lists <= 3, b.lists
+        finally:
+            batch.POLL_S, batch.MAX_BYTES = saved
+            del os.environ["REELS_DB"]
+
+
+def test_overlapped() -> None:
+    """Chunks run on worker threads, at most `limit` at once, while the next
+    chunk is prepared; every result is handed back on the calling thread
+    (sqlite), and a chunk that raises comes back as its exception instead of
+    ending the run."""
+    import threading
+    import time
+    main = threading.current_thread()
+    live, peak, prepared, done = [0], [0], [], []
+    lock = threading.Lock()
+
+    def chunks():
+        for i in range(7):
+            prepared.append(i)
+            yield i
+
+    def run(i):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(0.02)
+        with lock:
+            live[0] -= 1
+        if i == 3:
+            raise RuntimeError("upload stalled")
+        return i * 10
+
+    def on_done(i, out):
+        assert threading.current_thread() is main
+        done.append((i, out if not isinstance(out, Exception) else str(out)))
+
+    batch.overlapped(chunks(), run, on_done, limit=3)
+    assert prepared == list(range(7))
+    assert sorted(done) == [(0, 0), (1, 10), (2, 20), (3, "upload stalled"),
+                            (4, 40), (5, 50), (6, 60)], done
+    assert 1 < peak[0] <= 3, peak
+
+
+def test_frames_prepares_in_parallel() -> None:
+    """Reels are prepared (whisper, ffmpeg) on worker threads, each with its
+    own database connection, a bounded window ahead, and come back in order:
+    one at a time the backfill managed ~5 reels a minute."""
+    import threading
+    import time
+    from ingest import cli
+    saved = cli.prepare_frames, cli.FRAMES_PREP_WORKERS
+    try:
+        threads, live, peak = set(), [0], [0]
+        lock = threading.Lock()
+
+        def slow(conn, row, model, force, archive=False):
+            with lock:
+                threads.add(threading.current_thread().name)
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            assert conn is not None
+            time.sleep(0.03)
+            with lock:
+                live[0] -= 1
+            if row["id"] == 4:
+                raise RuntimeError("ffmpeg fell over")
+            return "done", None
+        cli.prepare_frames, cli.FRAMES_PREP_WORKERS = slow, 3
+        rows = [{"id": i, "shortcode": f"S{i}"} for i in range(12)]
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["REELS_DB"] = str(Path(tmp) / "r.db")
+            try:
+                got = list(cli.prepared_frames(rows, None, False, False))
+            finally:
+                del os.environ["REELS_DB"]
+        assert [r["id"] for r, _, _ in got] == list(range(12))        # in order
+        assert [o for r, o, _ in got if r["id"] == 4] == ["failed"]   # one bad reel, not the run
+        assert 1 < peak[0] <= 3 and len(threads) > 1, (peak, threads)
+    finally:
+        cli.prepare_frames, cli.FRAMES_PREP_WORKERS = saved
 
 
 def test_why_names_the_cause() -> None:

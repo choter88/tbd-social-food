@@ -134,19 +134,33 @@ ingest status
 ingest shrink --dry-run
 ingest shrink
 
-# the last pass over each stored video: a 1 fps archive strip, a transcript
-# with timestamps, and one frame per dish picked by Claude. Safe to
-# interrupt and rerun; finished reels are skipped.
-ingest frames
-ingest frames --limit 10 --model claude-opus-5
+# one frame per dish (plus a hero and a venue frame) picked by Claude, and a
+# transcript with timestamps, for every reel on the map. --published takes
+# the site's own index as "on the map" (what the nightly uses); without it a
+# geocoded place in reels.db stands in. Safe to interrupt and rerun;
+# finished reels are skipped. See FRAMES_RUNBOOK.md before a full run.
+ingest frames --published ../nomnom-publish/src/places.json
+ingest frames --limit 10 --model claude-opus-5-5 --effort low
+# --archive also writes the archive (every second as HEVC, plus the audio;
+# ~29% of the video) that lets prune --videos delete the video. While the
+# videos are kept it only duplicates them, and prune --videos --archive
+# builds archives as it deletes, so this is rarely needed.
+ingest frames --published ../nomnom-publish/src/places.json --archive
+
+# recategorize the reels the site does not show, with the current model,
+# through the Batch API: how a reel misread as `other`, or read without its
+# city, reaches the map. Geocoding and the next site build do the rest.
+ingest reextract --off-map ../nomnom-publish/src/places.json --batch
 
 # compare several runs' picks in one page (one <db>:<frames dir> per model)
 ingest frames-sheet a.db:a/frames b.db:b/frames --out sheet.html
 
-# once `ingest frames` has finished, delete the videos it has finished with.
-# IRREVERSIBLE -- back up reels.db and media/strips/ off this machine first.
-ingest prune --videos --dry-run
-ingest prune --videos
+# delete the videos that have given up everything: archived (reel by reel,
+# with --archive), transcribed, and -- for reels on the map -- framed. Each
+# video goes only after its archive reads back whole. IRREVERSIBLE -- back up
+# reels.db, media/archive/ and media/frames/ off this machine.
+ingest prune --videos --archive --published ../nomnom-publish/src/places.json --dry-run
+ingest prune --videos --archive --published ../nomnom-publish/src/places.json
 
 # reclaim disk from old runs: deletes .wav files whose transcript is already
 # stored (new runs delete theirs automatically). Videos are never touched.
@@ -654,8 +668,14 @@ this pipeline no longer does:
   behaviour.
 
 Prompt caching: the extraction system prompt (now ~6.1k tokens with the
-few-shot block) is cached and bills at a tenth of input. The frames prompt
-(~950) is under Sonnet's 1024-token floor, so it does not cache.
+few-shot block) is cached and bills at a tenth of input. The frames request
+caches its system prompt and output schema (1,829 tokens, about a fifth of
+a reel's input): the 5.5 models cache from 512 tokens, where Sonnet 5 needed
+1024 and the marker did nothing. It is the only breakpoint -- everything
+after it is the reel's own caption, transcript and frames, which no other
+request repeats. Batched frames requests ask for the 1-hour cache, since a
+batch's requests run in no fixed order over more than five minutes;
+`api_calls` prices 1-hour writes at their 2x base rate.
 
 ### API spend (2026-10-05 cost pass)
 
@@ -665,10 +685,10 @@ the cache-read share. Measured at the time, per unit:
 
 | Work | Model | How | ~$ each |
 |---|---|---|---|
-| Extraction (per reel) | Haiku 4.5 | Batch API, cached system prompt | ~0.004 |
+| Extraction (per reel) | Haiku 5.5, effort low | Batch API, cached system prompt | ~0.0006 |
 | Scoring (per profile) | Sonnet 5.5, effort low | Batch API | ~0.010 |
 | Discovery search / parse / prefilter | Opus 5.5 | direct, refusal fallback on | ~2-4 a metro |
-| Frames (per reel, when on) | Sonnet 5 | Batch API | ~0.008 |
+| Frames (per reel, when on) | Sonnet 5.5, effort medium, every second | Batch API, cached system prompt | ~0.0096 |
 
 **Batch API.** Half price on every token, results usually inside the hour:
 - Extraction: a transcribed reel is queued (`extract_queue`) instead of
@@ -676,16 +696,31 @@ the cache-read share. Measured at the time, per unit:
   ended (`ingest extract-batch`), and `publish.sh` drains the queue (up to an
   hour, `EXTRACT_DRAIN_S`) before it builds. `EXTRACT_BATCH=0` goes back to
   extracting inline. `ingest reextract` stays direct.
-- Scoring (`ingest score`) and the frames backfill (`ingest frames`, in
-  chunks of `FRAMES_BATCH_CHUNK` reels) submit and wait. `SCORE_BATCH=0` /
-  `FRAMES_BATCH=0` call one at a time.
+- Scoring (`ingest score`) submits and waits. The frames backfill
+  (`ingest frames`) prepares reels in chunks of `FRAMES_BATCH_CHUNK` (150)
+  and keeps up to `FRAMES_INFLIGHT` (4) chunks waiting on the API while it
+  prepares the next, storing each as it returns -- one chunk at a time, the
+  backfill was mostly waiting. Ctrl+C abandons the chunks in flight (paid,
+  and asked again next run). `SCORE_BATCH=0` / `FRAMES_BATCH=0` call one at
+  a time.
 - Batches are packed under `BATCH_MAX_BYTES` (1.5 MB): this machine's uplink
   stalls on multi-megabyte uploads.
 
 **Models.** Discovery moved Opus 5 -> Opus 5.5 (same work, 20% cheaper, effort
 set explicitly). Scoring moved to Sonnet 5.5: on 30 profiles it matched Opus
 5's keep/reject on 27 (Opus 5 against itself: 28; Opus 5.5: 24), at half
-Opus 5.5's price. Extraction stays on Haiku 4.5, the cheapest model.
+Opus 5.5's price. Extraction moved Haiku 4.5 -> Haiku 5.5 at effort low
+(2026-10-10): $0.0011 a reel direct against $0.0100 on the eval's 41 reels,
+quote fidelity unchanged at 1.00, and a blind Opus judge split 17-20 with 3
+ties -- each model was rated worse on invention in 15 reels. Its lower
+`names_ok` is disagreement with gold prefilled from Haiku 4.5, not error: it
+reads names off menus and signs that 4.5 missed (the judge sees no frames,
+so it scored one of those, Ballato's, as invented), names specific cities
+where 4.5 wrote "Los Angeles", and leaves a city blank where 4.5 guessed.
+Frames moved Sonnet 5 ->
+Sonnet 5.5 at effort medium after a ten-reel comparison against Haiku 5.5
+and Opus 5.5 (2026-10-10; the numbers and why Haiku 5.5 is out are in
+`ingest/frames.py`).
 
 **Measured and not done.** Translation fields are ~24% of extraction output,
 but dropping them for English reels needs a second output schema, and

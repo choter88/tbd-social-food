@@ -28,6 +28,17 @@ def test_cost() -> None:
                                          server_tool_use=NS(web_search_requests=3)), batch=True)
     assert abs(b - ((1000 * 4 + 100 * 20) / 1e6 / 2 + 3 * 0.01)) < 1e-12, b
     assert usage.cost("claude-unknown-model", u(input_tokens=5)) is None
+    # Haiku 5.5: $0.10 in, $0.125 5-minute write, $0.01 read, $0.50 out per MTok
+    h = usage.cost("claude-haiku-5-5", u(input_tokens=5000, cache_read_input_tokens=1000,
+                                          output_tokens=800))
+    assert abs(h - (5000 * 0.10 + 1000 * 0.01 + 800 * 0.50) / 1e6) < 1e-12, h
+    # a 1-hour cache write costs twice the base input price, not the 5-minute 1.25x
+    one_h = u(cache_creation_input_tokens=1000,
+              cache_creation=NS(ephemeral_1h_input_tokens=1000, ephemeral_5m_input_tokens=0))
+    assert abs(usage.cost("claude-sonnet-5-5", one_h) - 1000 * 4.00 / 1e6) < 1e-12
+    mixed = u(cache_creation_input_tokens=1000,
+              cache_creation=NS(ephemeral_1h_input_tokens=400, ephemeral_5m_input_tokens=600))
+    assert abs(usage.cost("claude-sonnet-5-5", mixed) - (400 * 4.00 + 600 * 2.50) / 1e6) < 1e-12
     # batch results name the dated snapshot; it prices as its alias
     assert usage.cost("claude-haiku-4-5-20251001", u(input_tokens=1000)) == 1000 / 1e6
 

@@ -8,6 +8,7 @@ can read on-screen text -- restaurant names are often shown only as a video
 overlay, never spoken or captioned.
 """
 
+import os
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -65,13 +66,44 @@ def parse_shortcode(url: str) -> str | None:
     return m.group(1) if m else None
 
 
+# What a download leaves that is a video. Everything else beside them is a
+# leftover -- a .wav or a whisper .json from an interrupted run, an old
+# audio-only .m4a, a download's .part -- and must never be handed to ffmpeg
+# as the reel.
+VIDEO_SUFFIXES = (".mp4", ".webm", ".mkv", ".mov")
+
+
 def video_path(shortcode: str) -> Path | None:
-    """The downloaded video for a shortcode, if it's on disk. Skips the
-    derived .wav and any .m4a left over from the old audio-only fetches."""
-    for p in MEDIA_DIR.glob(f"{shortcode}.*"):
-        if p.suffix not in (".wav", ".m4a"):
+    """The downloaded video for a shortcode, if it's on disk: exactly
+    <shortcode><suffix>. Not a glob -- that also matched the
+    <shortcode>.shrunk.mp4 a shrink writes and renames over the video."""
+    for suffix in VIDEO_SUFFIXES:
+        p = MEDIA_DIR / f"{shortcode}{suffix}"
+        if p.exists():
             return p
     return None
+
+
+def video_files() -> dict[str, Path]:
+    """Every video on disk by shortcode, from one directory listing.
+
+    video_path() globs the media directory, which is a listing of ~30k
+    names each time; asking it once per reel across the corpus is hundreds
+    of millions of names read to answer one question per reel.
+    """
+    try:
+        names = os.listdir(MEDIA_DIR)
+    except FileNotFoundError:
+        return {}
+    # one dot only: <shortcode>.mp4, never a shrink's <shortcode>.shrunk.mp4
+    return {n.split(".", 1)[0]: MEDIA_DIR / n for n in names
+            if n.count(".") == 1 and not n.startswith(".")
+            and Path(n).suffix in VIDEO_SUFFIXES}
+
+
+def video_shortcodes() -> set[str]:
+    """Every shortcode with a video on disk (see video_files)."""
+    return set(video_files())
 
 
 def download(url: str, page) -> tuple[dict, Path]:
@@ -183,9 +215,20 @@ def height_of(video: Path) -> int:
          "stream=height", "-of", "csv=p=0", str(video)],
         capture_output=True, timeout=30,
     )
+    return parse_height(proc.stdout.decode())
+
+
+def parse_height(out: str) -> int:
+    """ffprobe's height (csv=p=0) as an int, or 0 if it is not one.
+
+    A stream carrying side data -- iPhone HDR uploads -- prints "1920," and
+    int() of that raised, which read as 0, "already small": 434 videos
+    (11 GB) stayed at 1080p through every nightly shrink.
+    """
+    first = (out.strip().split("\n") or [""])[0]
     try:
-        return int((proc.stdout.decode().strip().split("\n") or ["0"])[0])
-    except (ValueError, IndexError):
+        return int(first.split(",")[0].strip())
+    except ValueError:
         return 0
 
 

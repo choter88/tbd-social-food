@@ -142,6 +142,85 @@ def test_tick_never_raises() -> None:
             del os.environ["REELS_DB"]
 
 
+def test_reextract_off_map_by_batch() -> None:
+    """Recategorizing: `reextract --off-map INDEX --batch` re-extracts every
+    reel the site does not show, through the Batch API, appending a new
+    extraction (the latest is the current one). Reels on the map are left
+    alone, and a failed request leaves the old extraction standing."""
+    from ingest import cli, frames
+    saved = batch.run, fetch.sample_frames, fetch.MEDIA_DIR
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = str(Path(tmp) / "r.db")
+        media = Path(tmp) / "media"
+        media.mkdir()
+        fetch.MEDIA_DIR = media
+        try:
+            conn = db.connect()
+            for pid, sc in ((1, "ON"), (2, "OFF"), (3, "OFF2")):
+                conn.execute("INSERT INTO posts (id, url, shortcode, status, caption, transcript, "
+                             "duration_seconds) VALUES (?, ?, ?, 'ok', 'cap', 'said', 10)", (pid, f"u{pid}", sc))
+                conn.execute("INSERT INTO extractions (post_id, content_type) VALUES (?, 'other')", (pid,))
+                (media / f"{sc}.mp4").write_bytes(b"x")
+            conn.commit()
+            index = Path(tmp) / "places.json"
+            index.write_text('{"places": [{"clips": [{"url": "https://www.instagram.com/reel/ON/"}]}]}')
+            fetch.sample_frames = lambda video, duration, height=800: [b"jpeg"]
+            sent = []
+
+            def fake_run(reqs, kind, refs=None, **kw):
+                sent.extend(r["custom_id"] for r in reqs)
+                assert kind == "extract"
+                assert all(r["params"]["model"] == "claude-haiku-5-5" for r in reqs)
+                ok = NS(model="claude-haiku-5-5", stop_reason="end_turn",
+                        content=[NS(type="text", text=json.dumps(ANSWER))])
+                return {r["custom_id"]: ((None, "expired") if r["custom_id"] == "p3" else (ok, None))
+                        for r in reqs}
+            batch.run = fake_run
+            cli.cmd_reextract(conn, None, off_map=str(index), use_batch=True)
+            assert sorted(sent) == ["p2", "p3"], sent                 # the map reel is not asked
+            latest = {r[0]: r[1] for r in conn.execute(
+                "SELECT post_id, content_type FROM extractions e WHERE id = "
+                "(SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)")}
+            assert latest == {1: "other", 2: "restaurant_review", 3: "other"}, latest
+            names = [r[0] for r in conn.execute(
+                "SELECT m.restaurant_name FROM mentions m JOIN extractions e ON e.id = m.extraction_id "
+                "WHERE e.post_id = 2")]
+            assert names == ["Holbox"], names
+            conn.close()
+        finally:
+            batch.run, fetch.sample_frames, fetch.MEDIA_DIR = saved
+            del os.environ["REELS_DB"]
+
+
+def test_reextract_direct_reads_the_archive() -> None:
+    """The direct path samples frames from the video, or the archive once
+    the video is gone. (A local list once shadowed the frames module here,
+    which crashed on the first reel.)"""
+    from ingest import cli, extract, frames
+    saved = fetch.sample_frames, fetch.MEDIA_DIR, frames.ARCHIVE_DIR, extract.extract
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = str(Path(tmp) / "r.db")
+        fetch.MEDIA_DIR, frames.ARCHIVE_DIR = Path(tmp) / "media", Path(tmp) / "archive"
+        fetch.MEDIA_DIR.mkdir()
+        frames.ARCHIVE_DIR.mkdir()
+        try:
+            conn = db.connect()
+            conn.execute("INSERT INTO posts (id, url, shortcode, status, caption, transcript, "
+                         "duration_seconds) VALUES (1, 'u', 'GONE', 'ok', 'c', 't', 10)")
+            conn.commit()
+            frames.archive_path("GONE").write_bytes(b"x")
+            read = []
+            fetch.sample_frames = lambda src, d, height=800: read.append(Path(src).name) or [b"j"]
+            extract.extract = lambda *a, **k: (ANSWER, json.dumps(ANSWER), "claude-haiku-5-5")
+            cli.cmd_reextract(conn, 1)
+            assert read == ["GONE.mp4"] and "archive" in str(frames.archive_path("GONE")), read
+            assert conn.execute("SELECT COUNT(*) FROM extractions WHERE post_id = 1").fetchone()[0] == 1
+            conn.close()
+        finally:
+            fetch.sample_frames, fetch.MEDIA_DIR, frames.ARCHIVE_DIR, extract.extract = saved
+            del os.environ["REELS_DB"]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):

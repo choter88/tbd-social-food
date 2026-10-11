@@ -13,7 +13,7 @@ from ingest import db  # noqa: E402  (REELS_DB must be set before connect)
 
 def test_candidates() -> None:
     conn = db.connect()
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 13
+    assert conn.execute("PRAGMA user_version").fetchone()[0] >= 13   # candidates arrived in v13
 
     src = {"url": "https://r.com/1", "quote": "honest", "polarity": "recommended",
            "angle": "reddit"}

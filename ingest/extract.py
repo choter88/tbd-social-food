@@ -23,7 +23,12 @@ import anthropic
 
 from . import usage
 
-DEFAULT_MODEL = "claude-haiku-4-5"
+# Haiku 5.5 since 2026-10-10: a tenth of Haiku 4.5's price per token
+# ($0.10 / $0.50). It thinks by default and its tokenizer counts ~30% more
+# tokens for the same text, so effort is explicit and max_tokens has room
+# for thinking. EXTRACT_MODEL / EXTRACT_EFFORT override both.
+DEFAULT_MODEL = "claude-haiku-5-5"
+DEFAULT_EFFORT = "low"
 
 _nullable_str = {"type": ["string", "null"]}
 # The API allows at most 16 union-typed (nullable) parameters per schema, and
@@ -304,6 +309,16 @@ def model_id() -> str:
     return os.environ.get("EXTRACT_MODEL", DEFAULT_MODEL)
 
 
+def effort_for(model: str, effort: str | None = None) -> str | None:
+    """The effort to send, or None for a model that rejects the field
+    (Haiku 4.5, which the eval's reference variants still run)."""
+    if effort:
+        return effort
+    if model.startswith("claude-haiku-4"):
+        return None
+    return os.environ.get("EXTRACT_EFFORT") or DEFAULT_EFFORT
+
+
 def extract(caption: str | None, transcript: str | None,
             frames: list[bytes] = (), *, model: str | None = None,
             system: str | None = None, cache: bool = True,
@@ -317,10 +332,9 @@ def extract(caption: str | None, transcript: str | None,
     The keyword arguments exist for the eval harness, so it can exercise
     THIS function rather than a copy of the call that drifts from it:
     `model`/`system` override the defaults for one call, `cache` marks the
-    system block for prompt caching, `effort` sets output_config.effort on
-    models that take it (Sonnet 5 thinks adaptively by default and bills
-    that as output -- the pilot saw 4,102 output tokens for ~750 tokens of
-    JSON; Haiku 4.5 rejects the field, so leave it None there), and
+    system block for prompt caching, `effort` sets output_config.effort
+    (None means EXTRACT_EFFORT / DEFAULT_EFFORT, and nothing at all on Haiku
+    4.5, which rejects the field), and
     `meta`, if a dict is passed, is
     filled with the served model, usage, stop_reason and latency -- the
     numbers a cost comparison has to be derived from, never estimated.
@@ -366,18 +380,26 @@ def request_params(caption, transcript, frames=(), *, model=None, system=None,
     # meta["usage"]["cache_read_input_tokens"] rather than trusting it.
     sys_param = ([{"type": "text", "text": sys_text,
                    "cache_control": {"type": "ephemeral"}}] if cache else sys_text)
+    mid = model or model_id()
     out_cfg = {"format": {"type": "json_schema", "schema": SCHEMA}}
-    if effort:
-        out_cfg["effort"] = effort
+    if effort_for(mid, effort):
+        out_cfg["effort"] = effort_for(mid, effort)
     # Round-ups can name ~10 restaurants each with their own items and
-    # verbatim evidence spans, so this needs generous headroom.
-    return dict(model=model or model_id(), max_tokens=8000, system=sys_param,
+    # verbatim evidence spans, and thinking counts against the same ceiling,
+    # so this needs generous headroom. Billed for what is generated only.
+    return dict(model=mid, max_tokens=16000, system=sys_param,
                 messages=[{"role": "user", "content": content}], output_config=out_cfg)
 
 
 def finish(message, caption, transcript) -> tuple[dict, str]:
     """(normalized fields, raw JSON text) from a response message, direct or
     from a batch."""
+    if message.stop_reason == "refusal":
+        # Haiku 5.5 runs safety classifiers and has no server-side fallback;
+        # a false positive fails this reel (retried later), never stores an
+        # empty extraction.
+        raise RuntimeError("model declined this reel (%s)" % getattr(
+            getattr(message, "stop_details", None), "category", "unknown"))
     if message.stop_reason == "max_tokens":
         raise RuntimeError("model response truncated at max_tokens")
     raw = next(b.text for b in message.content if b.type == "text")
