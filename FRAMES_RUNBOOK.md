@@ -1,10 +1,11 @@
 # Running the frames pass on the mini
 
-> **Status (2026-10-10): the backfill is running by hand** (`frames.log`),
-> beside a recategorization of the reels not on the map (`recategorize.log`).
-> The nightly job still does not run the frames pass: `publish.sh` skips it
-> unless `RUN_FRAMES=1` is set, because it costs a model call per reel.
-> Nothing here deletes a video on its own -- `prune --videos` is run by hand.
+> **Status (2026-10-11): the backfill is done** -- 17,193 reels on the map
+> framed for $164.55, and the 11,600 reels off it recategorized for $4.20.
+> The repo's `com.reelingest.publish.plist` sets `RUN_FRAMES=1` so the
+> evening publish frames whatever reaches the map each day; install it
+> (section 4). Nothing here deletes a video on its own -- `prune --videos`
+> is run by hand (section 6).
 
 For every reel on the map: one frame per dish, plus a hero and a venue
 frame, picked by Claude (Sonnet 5.5, effort medium, through the Batch API
@@ -86,9 +87,16 @@ Other models, for a subset or a rerun: `--model claude-opus-5-5 --effort low`.
 
 ## 4. Nightly
 
-Set `RUN_FRAMES=1` in the publish job's environment (the
-`com.reelingest.publish` plist's `EnvironmentVariables`) once the backfill
-has finished. `publish.sh` then frames whatever the site's last build added
+Set `RUN_FRAMES=1` in the publish job's environment once the backfill has
+finished. The repo's copy of the plist already has it; install it with
+
+```bash
+cp com.reelingest.publish.plist ~/Library/LaunchAgents/
+launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.reelingest.publish.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.reelingest.publish.plist
+```
+
+(not while the publish is running: `ls /tmp/reel-publish.lock`). `publish.sh` then frames whatever the site's last build added
 -- a reel published tonight gets its frames tomorrow -- and `site-publish.sh`
 links `media/frames/` into the site checkout. Do not turn it on before the
 backfill: the publish would wait on every batch of 17k reels before it built
