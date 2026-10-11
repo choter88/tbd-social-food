@@ -156,13 +156,20 @@ for every archive up front. A video is deleted only when:
 - it was fetched more than 24 hours ago (`PRUNE_MIN_AGE_H`), so a worker in
   `ingest run` is never reading it.
 
-Back up `reels.db`, `media/archive/` and `media/frames/` OFF this machine
-before (and after) a large prune: once the videos are gone, together they
-are the only copy, and Instagram will not reliably serve these reels again.
+Back up before a large prune: Instagram will not reliably serve these
+reels again. `backup.sh` copies a dated snapshot of `reels.db`,
+`media/frames/`, `media/archive/` and the videos themselves to Backblaze B2
+(the `reelbackup:` rclone remote, set up once with `./b2-setup.sh`). It
+copies and never deletes, so with the videos uploaded first the prune
+removes only the local copy -- ~110 GB costs about $0.65 a month there.
 
 ```bash
-rsync -a reels.db media/archive media/frames /Volumes/<somewhere-else>/reel-archive/
+caffeinate -i ./backup.sh >> backup.log 2>&1 &     # first time: ~6 h by day, 4 MiB/s cap
+tail -f backup.log                                 # wait for "backup done"
 ```
+
+`publish.sh` runs it every evening after the site is out, so the archives
+the prune builds go up that night.
 
 ## 7. Recategorizing the reels that are not on the map
 

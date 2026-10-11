@@ -157,10 +157,18 @@ ingest frames-sheet a.db:a/frames b.db:b/frames --out sheet.html
 
 # delete the videos that have given up everything: archived (reel by reel,
 # with --archive), transcribed, and -- for reels on the map -- framed. Each
-# video goes only after its archive reads back whole. IRREVERSIBLE -- back up
-# reels.db, media/archive/ and media/frames/ off this machine.
+# video goes only after its archive reads back whole. Run ./backup.sh to the
+# end first: then the video is still in the bucket.
 ingest prune --videos --archive --published ../nomnom-publish/src/places.json --dry-run
 ingest prune --videos --archive --published ../nomnom-publish/src/places.json
+
+# off-machine backup to Backblaze B2 (rclone): a dated reels.db snapshot,
+# media/frames/, media/archive/ and the videos. Copy only -- nothing pruned
+# here is deleted there. publish.sh runs it every evening once
+# ./b2-setup.sh has stored the bucket and a key restricted to it.
+./b2-setup.sh
+./backup.sh --dry-run
+caffeinate -i ./backup.sh >> backup.log 2>&1 &
 
 # reclaim disk from old runs: deletes .wav files whose transcript is already
 # stored (new runs delete theirs automatically). Videos are never touched.

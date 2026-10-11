@@ -33,6 +33,7 @@ scheduled.log
 frames.log
 recategorize.log
 geocode.log
+backup.log
 
 # self-pruning working queue for `ingest batch` — not source, and diverges
 # per machine, so it must not be tracked

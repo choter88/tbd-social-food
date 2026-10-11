@@ -102,6 +102,13 @@ ingest status
 # site-publish.sh. A failure there does not fail the rest of publishing.
 ./site-publish.sh || true
 
+# Off-machine copy of reels.db, the frames, the archive and the videos
+# (backup.sh; a no-op until ./b2-setup.sh has stored a key). Last, so a
+# slow upload never holds up the site; it has its own lock, and the first
+# full upload is run by hand.
+echo "--- backup ---"
+./backup.sh || echo "backup did not finish -- the next run picks up where it stopped"
+
 echo "=== $(date '+%F %T') publish done ==="
 }
 
