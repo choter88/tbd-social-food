@@ -109,13 +109,20 @@ def _run(wav: Path) -> tuple[list[list], str | None]:
         raise RuntimeError(
             f"whisper model missing at {model_path()} -- see README for the download step")
     base = wav.with_suffix("")
-    proc = subprocess.run(whisper_args(wav, base),
-                          capture_output=True, text=True, timeout=900)
     out = base.with_suffix(".json")
+    # whisper.cpp writes tokens, not characters, and a character can be
+    # split across two: Thai reels came back with a segment ending two bytes
+    # into a three-byte letter and the third byte gone, and a Korean
+    # "르르르..." loop was cut off mid-letter. Strict decoding (stdout first,
+    # then the JSON) failed the whole reel over one letter -- 18 reels by
+    # 2026-10-11, left with no transcript and their .wav and .json behind.
+    # The lost byte cannot be recovered; the letter becomes U+FFFD.
     try:
+        proc = subprocess.run(whisper_args(wav, base), capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=900)
         if proc.returncode != 0 or not out.exists():
             raise RuntimeError(proc.stderr[-500:] or "whisper produced no JSON")
-        doc = json.loads(out.read_text())
+        doc = json.loads(out.read_text(encoding="utf-8", errors="replace"))
         return parse_whisper_json(doc), whisper_language(doc)
     finally:
         out.unlink(missing_ok=True)

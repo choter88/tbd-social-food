@@ -29,6 +29,45 @@ def test_whisper_detects_language() -> None:
     assert transcribe.whisper_language({}) is None
 
 
+def test_a_letter_split_by_whisper_costs_one_letter() -> None:
+    """whisper.cpp can end a segment partway through a multi-byte letter
+    (Thai, Korean). That used to fail the reel's whole transcript."""
+    import stat
+    import sys
+    # the bytes whisper wrote for Dd1Fh28B1JQ: two bytes of a three-byte
+    # Thai letter, then the next segment starts on a whole one
+    bad = b"\xe0\xb8\xb2\xe0\xb9\x80\xe0\xb8"
+    doc = (b'{"result": {"language": "th"}, "transcription": ['
+           b'{"offsets": {"from": 0, "to": 1000}, "text": "' + bad + b'"},'
+           b'{"offsets": {"from": 1000, "to": 2000}, "text": "\xe0\xb8\xaa\xe0\xb9\x88"}]}')
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        (tmp / "doc.json").write_bytes(doc)
+        fake = tmp / "whisper-cli"   # writes -of <base>.json and prints it raw, as -np does
+        fake.write_text(f"""#!{sys.executable}
+import sys, shutil
+base = sys.argv[sys.argv.index("-of") + 1]
+shutil.copy({str(tmp / "doc.json")!r}, base + ".json")
+sys.stdout.buffer.write({bad!r})
+""")
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        (tmp / "model.bin").write_bytes(b"")
+        saved = os.environ.get("PATH"), os.environ.get("WHISPER_MODEL")
+        os.environ["PATH"] = f"{tmp}:{saved[0]}"
+        os.environ["WHISPER_MODEL"] = str(tmp / "model.bin")
+        try:
+            text, engine, segs, lang = transcribe.transcribe(tmp / "x.wav")
+        finally:
+            os.environ["PATH"] = saved[0]
+            if saved[1] is None:
+                del os.environ["WHISPER_MODEL"]
+            else:
+                os.environ["WHISPER_MODEL"] = saved[1]
+        assert lang == "th" and len(segs) == 2, (lang, segs)
+        assert segs[0][2] == "\u0e32\u0e40\ufffd" and segs[1][2] == "\u0e2a\u0e48", segs
+        assert not (tmp / "x.json").exists()   # cleaned up, not left beside the video
+
+
 def test_user_text_names_the_language() -> None:
     t = extract.user_text("cap", "今日は", "ja")
     assert "SPOKEN LANGUAGE: ja" in t and "CAPTION:\ncap" in t and "TRANSCRIPT:\n今日は" in t
