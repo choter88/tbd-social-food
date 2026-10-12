@@ -274,7 +274,7 @@ def fetch_urls(conn, urls: list[str], force: bool = False) -> tuple[int, int]:
             c.close()
             slots.release()
 
-    fetched = unknown = 0
+    fetched = unknown = failing = 0
     pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="reel")
     try:
         with reelpage.anon_page() as page:
@@ -296,14 +296,26 @@ def fetch_urls(conn, urls: list[str], force: bool = False) -> tuple[int, int]:
                         time.sleep(delay)
                 fetched += 1
                 ts = now_iso()
+                retry = db.fetch_failed_before(conn, fetch.parse_shortcode(url) or url)
                 outcome, got = fetch_one(conn, url, page, ts)
                 if got:
                     slots.acquire()   # backpressure: wait while the pool is full
                     pool.submit(work, url, *got, ts)
-                unknown = unknown + 1 if outcome == "unknown" else 0
+                # A reel that already failed failing again says nothing about
+                # the session: some deleted reels come back unreadable every
+                # time, and after a restart a run of them, all retries,
+                # stopped two runs in a row as a "block" (2026-10-11, -12).
+                # Such a retry neither counts toward a streak nor ends one;
+                # any page that loads (a retry included) ends both.
+                if not (retry and outcome != "ok"):
+                    unknown = unknown + 1 if outcome == "unknown" else 0
+                    failing = failing + 1 if outcome in ("unknown", "unavailable") else 0
                 if unknown >= breaker.UNKNOWN_STREAK_TO_TRIP:
                     raise breaker.Blocked(
                         f"{unknown} reel pages in a row came back unreadable", "anon")
+                if failing >= breaker.FAILED_STREAK_TO_TRIP:
+                    raise breaker.Blocked(
+                        f"{failing} new reels in a row failed to load", "anon")
     finally:
         # The browser is closed by now; let downloaded reels finish, even
         # when a block is on its way up.
@@ -1308,7 +1320,14 @@ def cmd_collect(conn, handles: list[str], from_file: str | None,
         print(f"  failed: @{handle} — {err}", file=sys.stderr)
 
 
-def next_chunk(pool: list[str], just_found: list[str], n: int) -> list[str]:
+# Reels that already failed, per chunk: they are mostly gone for good, and
+# after a restart they sit at the top of the newest-first backlog -- 35 of the
+# first 40 drawn on 2026-10-12. More than this only once nothing new is left.
+RETRIES_PER_CHUNK = 2
+
+
+def next_chunk(pool: list[str], just_found: list[str], n: int,
+               retries: set[str] = frozenset()) -> list[str]:
     """Up to `n` urls to fetch next, biased toward the bout's own discoveries.
 
     Watching a profile and then watching some of its reels is what a person
@@ -1323,14 +1342,20 @@ def next_chunk(pool: list[str], just_found: list[str], n: int) -> list[str]:
     from all of it -- fresh reels matter more than a catalog's old ones, and
     the randomness inside the slice keeps it from being a strict, crawler-
     like sequence.
+
+    `retries` (urls that already failed) are held to RETRIES_PER_CHUNK, and
+    fill the chunk only when the rest of the pool cannot.
     """
     fresh = [u for u in dict.fromkeys(just_found) if u in set(pool)]
     chunk = random.sample(fresh, min(len(fresh), n // 2))
     taken = set(chunk)
-    rest = [u for u in dict.fromkeys(pool) if u not in taken]
-    k = min(n - len(chunk), len(rest))
+    again = [u for u in dict.fromkeys(pool) if u in retries and u not in taken]
+    r = min(len(again), RETRIES_PER_CHUNK, n - len(chunk))
+    rest = [u for u in dict.fromkeys(pool) if u not in taken and u not in retries]
+    k = min(n - len(chunk) - r, len(rest))
     rest.sort(key=lambda u: fetch.media_pk(fetch.parse_shortcode(u)), reverse=True)
     chunk += random.sample(rest[:max(4 * k, 40)], k)
+    chunk += random.sample(again, min(len(again), n - len(chunk)))
     random.shuffle(chunk)
     return chunk
 
@@ -1388,8 +1413,9 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     # the same reason batch shuffles: the file is grouped by creator.
     pool = pending_urls(conn, path)
     random.shuffle(pool)
-    print(f"{len(plan)} creators to visit, {len(pool)} urls already waiting",
-          file=sys.stderr)
+    retries = {u for u in pool if db.fetch_failed_before(conn, fetch.parse_shortcode(u) or u)}
+    print(f"{len(plan)} creators to visit, {len(pool)} urls already waiting "
+          f"({len(retries)} of them retries)", file=sys.stderr)
 
     urls_file = Path(path)
     bout = fetched_total = 0
@@ -1453,7 +1479,7 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
                     print(f"  failed: @{handle} — {err}", file=sys.stderr)
                 pool.extend(just_found)
 
-            chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES))
+            chunk = next_chunk(pool, just_found, random.randint(*BOUT_FETCHES), retries)
             if chunk:
                 done, _ = fetch_urls(conn, chunk)
                 fetched_total += done

@@ -55,6 +55,13 @@ def test_classify() -> None:
     assert c(REEL, "Log in Sign up", has_post=True) == "ok"
     assert c(REEL, "Log in Post isn't available The link may be broken", False) == "unavailable"
     assert c(REEL, "Sorry, this page isn't available.", False) == "unavailable"
+    # removed or hidden reels that say so in the title (2026-10-11): these read
+    # as "unknown" and, three in a row, stopped two runs as a block
+    assert c(REEL, "", False, title="This content is unavailable \u2022 Instagram") == "unavailable"
+    assert c(REEL, "Log in This content is unavailable", False) == "unavailable"
+    # the title only where it starts: a caption quoted in one is not the page
+    assert c(REEL, "", False, title='x on Instagram: "this content is unavailable lol"') == "unknown"
+    assert c(REEL, "", False, title="Instagram") == "unknown"
     assert c("https://www.instagram.com/accounts/login/?next=/reel/x/", "Log in", False) == "login_wall"
     assert c(REEL, "Phone number, username, or email", False, has_login_form=True) == "login_wall"
     assert c("https://www.instagram.com/challenge/?next=x", "", False) == "challenge"

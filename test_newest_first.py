@@ -42,6 +42,26 @@ def test_backlog_draws_from_the_newest() -> None:
     assert next_chunk(["https://www.instagram.com/share/x"], [], 10) == ["https://www.instagram.com/share/x"]
 
 
+def test_retries_are_held_to_a_couple_per_chunk() -> None:
+    """After a restart the reels that already failed sit at the top of the
+    newest-first backlog -- 35 of the first 40 drawn on 2026-10-12, most of
+    them deleted. They get a couple of slots, and the rest only when nothing
+    new is left."""
+    from ingest.cli import RETRIES_PER_CHUNK
+    random.seed(2)
+    new = [R.format(code(i)) for i in range(1_000, 1_200)]
+    old = [R.format(code(i)) for i in range(5_000, 5_040)]   # newer ids than every new one
+    pool = new + old
+    for _ in range(30):
+        c = next_chunk(pool, [], 10, set(old))
+        assert len(c) == 10 and len(set(c)) == 10
+        assert len(set(c) & set(old)) == RETRIES_PER_CHUNK, c
+    # nothing new left: the retries fill the chunk
+    assert sorted(next_chunk(old[:7], [], 10, set(old))) == sorted(old[:7])
+    # no retries known: as before
+    assert len(next_chunk(new, [], 10)) == 10
+
+
 IG_EPOCH_MS = 1314220021721
 
 

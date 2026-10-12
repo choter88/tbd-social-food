@@ -175,6 +175,14 @@ def bump_attempts(conn: sqlite3.Connection, shortcode: str) -> int:
     return row[0] if row else 0
 
 
+def fetch_failed_before(conn: sqlite3.Connection, shortcode: str) -> bool:
+    """True if this reel has been tried and failed: drawing it again is a
+    retry, and its page says little about whether the session is healthy."""
+    return conn.execute(
+        "SELECT 1 FROM posts WHERE shortcode = ? AND status = 'fetch_failed'",
+        (shortcode,)).fetchone() is not None
+
+
 def post_exhausted(conn: sqlite3.Connection, shortcode: str) -> bool:
     """True if this reel has failed MAX_ATTEMPTS times and should be left
     alone. `--force` ignores this."""
