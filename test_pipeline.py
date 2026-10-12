@@ -175,6 +175,53 @@ def _urls_file(tmp: str, urls: list[str]) -> str:
     return str(f)
 
 
+def _failed_before(conn, codes) -> None:
+    for sc in codes:
+        db.upsert_post(conn, url=R.format(sc), shortcode=sc, status="fetch_failed",
+                       error="unknown: " + R.format(sc), fetched_at="2026-10-08T00:00:00+00:00")
+        db.bump_attempts(conn, sc)
+
+
+def test_retries_of_failed_reels_neither_trip_nor_reset() -> None:
+    """Deleted reels that read as unreadable every time, retried in a row
+    after a restart, stopped two runs as a block (2026-10-11, -12). A retry
+    that fails again says nothing about the session."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def unknown(url, page):
+            raise reelpage.ReelUnavailable("unknown", url)
+        rig(tmp, download=unknown)
+        conn = db.connect()
+        old = [f"old{i}" for i in range(6)]
+        _failed_before(conn, old)
+        assert cli.fetch_urls(conn, [R.format(sc) for sc in old]) == (6, 0)   # no Blocked
+
+        # ...nor does one break a streak of new reels: new, retry, new, new trips
+        _failed_before(conn, ["again"])
+        try:
+            cli.fetch_urls(conn, [R.format(sc) for sc in ("n1", "again", "n2", "n3", "n4")])
+            assert False, "expected Blocked"
+        except breaker.Blocked:
+            pass
+        assert conn.execute("SELECT attempts FROM posts WHERE shortcode='n4'").fetchone() is None
+
+
+def test_six_new_reels_failing_in_a_row_trip() -> None:
+    """"unavailable" never counts toward the unreadable streak, so a block
+    served as that page needs its own limit: new reels fail ~3% of the time."""
+    with tempfile.TemporaryDirectory() as tmp:
+        def gone(url, page):
+            raise reelpage.ReelUnavailable("unavailable", url)
+        rig(tmp, download=gone)
+        conn = db.connect()
+        try:
+            cli.fetch_urls(conn, [R.format(f"g{i}") for i in range(10)])
+            assert False, "expected Blocked"
+        except breaker.Blocked as e:
+            assert "6 new reels" in str(e), e
+        n = conn.execute("SELECT COUNT(*) FROM posts WHERE status='fetch_failed'").fetchone()[0]
+        assert n == breaker.FAILED_STREAK_TO_TRIP, n
+
+
 def test_restricted_reels_never_trip_and_are_given_up_at_once() -> None:
     """Age-restricted and private reels fail the same way every time. They
     must not count toward the unknown streak (a run of them would stop the

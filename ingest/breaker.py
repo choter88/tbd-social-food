@@ -15,6 +15,13 @@ BLOCKED_FILE = Path(".blocked-until")
 # Reel pages that come back unreadable (empty shell, payload not found) are
 # one-offs individually and a block collectively. Three in a row is the line.
 UNKNOWN_STREAK_TO_TRIP = 3
+# Any failure at all, unreadable or "unavailable", on reels never tried
+# before. A new reel fails about 3% of the time (766 of 28,625 first tries by
+# 2026-10-12), so six in a row is not chance -- and a block served as an
+# "unavailable" page, which the streak above does not count, still stops the
+# run. Age-gated and private reels are not failures of the page and count for
+# neither.
+FAILED_STREAK_TO_TRIP = 6
 
 
 class Blocked(Exception):

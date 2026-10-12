@@ -23,8 +23,13 @@ from .breaker import Blocked
 ANON_PROFILE_DIR = Path(".pw-anon")
 
 # Logged out the page says "Post isn't available"; logged in, "Sorry, this
-# page isn't available." Match the part they share.
-UNAVAILABLE_RE = re.compile(r"isn.t available|not available|page not found", re.I)
+# page isn't available." Match the part they share. Some removed or hidden
+# reels say "This content is unavailable" instead, and say it in the page
+# title: read as "unknown", two creators' worth of them stopped two runs in a
+# row as a block (2026-10-11, -12). The title is matched only where it starts,
+# so a caption quoted in "x on Instagram: ..." can never match.
+UNAVAILABLE_RE = re.compile(r"isn.t available|not available|content is unavailable|page not found", re.I)
+UNAVAILABLE_TITLE_RE = re.compile(r"\s*(this content is unavailable|page not found)", re.I)
 # Reels no logged-out visitor can see, however often asked: age-gated ones
 # (bars, breweries -- common in food reviews) and private profiles' posts.
 # Texts as served 2026-09-23.
@@ -45,7 +50,7 @@ class ReelUnavailable(Exception):
 
 
 def classify(url: str, text: str, has_post: bool, has_login_form: bool = False,
-             status: int | None = None) -> str:
+             status: int | None = None, title: str = "") -> str:
     """What kind of page came back. Block signals are checked first: a
     challenge page can carry leftover state that looks like a post.
 
@@ -67,7 +72,7 @@ def classify(url: str, text: str, has_post: bool, has_login_form: bool = False,
     # age-gated reels in a row could halt it for 12h over nothing.
     if RESTRICTED_RE.search(text or ""):
         return "restricted"
-    if UNAVAILABLE_RE.search(text or ""):
+    if UNAVAILABLE_RE.search(text or "") or UNAVAILABLE_TITLE_RE.match(title or ""):
         return "unavailable"
     return "unknown"
 
@@ -247,8 +252,12 @@ def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple
     code = parse_shortcode(page.url) or parse_shortcode(url)
     post = _find_post_in_page(page, code) if code else None
     text = _page_text(page)
+    try:
+        title = page.title()
+    except Exception:
+        title = ""
     outcome = classify(page.url, text, post is not None,
-                       page.locator('input[name="username"]').count() > 0, status)
+                       page.locator('input[name="username"]').count() > 0, status, title)
     if outcome in ("login_wall", "challenge"):
         # What tripped it, kept: the one reel that stopped three days running
         # left nothing to go on but the word "challenge".
@@ -261,6 +270,11 @@ def fetch_reel(page, url: str, dwell: tuple[float, float] = (3.0, 8.0)) -> tuple
         raise Blocked(f"{outcome} at {page.url} (HTTP {status}"
                       + (f", text {m.group(0)!r}" if m else "")
                       + (f", screenshot {shot}" if shot else "") + ")", "anon")
+    if outcome == "unknown":
+        # A page classify knew nothing about: keep what it said, so the next
+        # new kind of page can be read off the post row, not guessed at.
+        raise ReelUnavailable(outcome, f"{page.url} (title {title[:100]!r}, "
+                                       f"text {' '.join(text.split())[:200]!r})")
     if outcome != "ok":
         raise ReelUnavailable(outcome, page.url)
 
