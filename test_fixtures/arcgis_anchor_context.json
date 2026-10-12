@@ -1,0 +1,513 @@
+{
+ "recorded": "2026-10-12",
+ "source": "geocode.arcgis.com findAddressCandidates (anonymous), maxLocations=3, langCode=EN",
+ "answers": [
+  {
+   "SingleLine": "San Jose",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": -84.079779,
+      "y": 9.933134
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "San Jose, San José",
+      "Place_addr": "San Jose, San José",
+      "City": "San José"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -121.888145,
+      "y": 37.334794
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "San Jose, California",
+      "Place_addr": "San Jose, California",
+      "City": "San Jose"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -49.1632,
+      "y": -28.21171
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "São José, Braço do Norte, Santa Catarina",
+      "Place_addr": "São José, Braço do Norte, Santa Catarina",
+      "City": "São José"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "San Jose, CA",
+   "countryCode": "USA",
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": -121.888145,
+      "y": 37.334794
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "San Jose, California",
+      "Place_addr": "San Jose, California",
+      "City": "San Jose"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -121.89496,
+      "y": 37.33939
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "San Jose, California",
+      "Place_addr": "San Jose, California",
+      "City": "San Jose"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -117.77617,
+      "y": 34.07779
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "San Jose, California",
+      "Place_addr": "San Jose, California",
+      "City": "San Jose"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Venice",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": 12.338913,
+      "y": 45.434608
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Venice",
+      "Place_addr": "Venice",
+      "City": "Venice"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -82.431475,
+      "y": 27.099287
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Venice, Florida",
+      "Place_addr": "Venice, Florida",
+      "City": "Venice"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -84.006926,
+      "y": 42.999141
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Venice, Michigan",
+      "Place_addr": "Venice, Michigan",
+      "City": "Venice"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Venice, CA",
+   "countryCode": "USA",
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": -118.456202,
+      "y": 33.993125
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Venice, Los Angeles, California",
+      "Place_addr": "Los Angeles, California",
+      "City": "Los Angeles"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -118.46008,
+      "y": 33.99084
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Venice, Los Angeles, California",
+      "Place_addr": "Los Angeles, California",
+      "City": "Los Angeles"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -118.480787,
+      "y": 33.994095
+     },
+     "attributes": {
+      "Addr_type": "POI",
+      "Match_addr": "Venice CA",
+      "Place_addr": "Park Ave, Venice, California, 90291",
+      "City": "Venice"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Cambridge",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": 0.119709,
+      "y": 52.204875
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Cambridge, Cambridgeshire, England",
+      "Place_addr": "Cambridge, Cambridgeshire, England",
+      "City": "Cambridge"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -71.105015,
+      "y": 42.365248
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Cambridge, Massachusetts",
+      "Place_addr": "Cambridge, Massachusetts",
+      "City": "Cambridge"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -80.314646,
+      "y": 43.36143
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Cambridge, Ontario",
+      "Place_addr": "Cambridge, Ontario",
+      "City": "Cambridge"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Cambridge, MA",
+   "countryCode": "USA",
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": -71.105015,
+      "y": 42.365248
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Cambridge, Massachusetts",
+      "Place_addr": "Cambridge, Massachusetts",
+      "City": "Cambridge"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -71.10561,
+      "y": 42.3751
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Cambridge, Massachusetts",
+      "Place_addr": "Cambridge, Massachusetts",
+      "City": "Cambridge"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -71.812016,
+      "y": 42.244538
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Cambridge, Massachusetts",
+      "Place_addr": "Cambridge, Massachusetts",
+      "City": "Cambridge"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Vancouver",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": -123.11335,
+      "y": 49.261636
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Vancouver, British Columbia",
+      "Place_addr": "Vancouver, British Columbia",
+      "City": "Vancouver"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -122.671567,
+      "y": 45.631061
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Vancouver, Washington",
+      "Place_addr": "Vancouver, Washington",
+      "City": "Vancouver"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -123.11934,
+      "y": 49.24966
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Vancouver, British Columbia",
+      "Place_addr": "Vancouver, British Columbia",
+      "City": "Vancouver"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Vancouver, WA",
+   "countryCode": "USA",
+   "candidates": [
+    {
+     "score": 100,
+     "location": {
+      "x": -122.671567,
+      "y": 45.631061
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Vancouver, Washington",
+      "Place_addr": "Vancouver, Washington",
+      "City": "Vancouver"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -122.66149,
+      "y": 45.63873
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Vancouver, Washington",
+      "Place_addr": "Vancouver, Washington",
+      "City": "Vancouver"
+     }
+    },
+    {
+     "score": 100,
+     "location": {
+      "x": -122.59718,
+      "y": 45.63512
+     },
+     "attributes": {
+      "Addr_type": "Locality",
+      "Match_addr": "Vancouver, Washington",
+      "Place_addr": "City of Vancouver, Washington",
+      "City": "City of Vancouver"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Pho 85, 5815 Cottle Road, San Jose, CA",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 98.21,
+     "location": {
+      "x": -121.804931,
+      "y": 37.245477
+     },
+     "attributes": {
+      "Addr_type": "PointAddress",
+      "Match_addr": "5815 Cottle Rd, San Jose, California, 95123",
+      "Place_addr": "5815 Cottle Rd, San Jose, California, 95123",
+      "City": "San Jose"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Levain, 1661 Abbot Kinney Blvd, Venice, CA 90291",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 98.42,
+     "location": {
+      "x": -118.462602,
+      "y": 33.989305
+     },
+     "attributes": {
+      "Addr_type": "PointAddress",
+      "Match_addr": "1661 Abbot Kinney Blvd, Venice, California, 90291",
+      "Place_addr": "1661 Abbot Kinney Blvd, Venice, California, 90291",
+      "City": "Venice"
+     }
+    },
+    {
+     "score": 84.21,
+     "location": {
+      "x": -118.462434,
+      "y": 33.988933
+     },
+     "attributes": {
+      "Addr_type": "POI",
+      "Match_addr": "Abbot Kinney Blvd",
+      "Place_addr": "580 Venice Blvd, Venice, California, 90291",
+      "City": "Venice"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Nomu, 101 Rogers St Cambridge, MA 02142",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 98.71,
+     "location": {
+      "x": -71.082668,
+      "y": 42.366803
+     },
+     "attributes": {
+      "Addr_type": "PointAddress",
+      "Match_addr": "101 Rogers St, Cambridge, Massachusetts, 02142",
+      "Place_addr": "101 Rogers St, Cambridge, Massachusetts, 02142",
+      "City": "Cambridge"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Pan Grill, 13215 SE Mill Plain Blvd C5, Vancouver, WA 98684",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 99.65,
+     "location": {
+      "x": -122.537031,
+      "y": 45.618078
+     },
+     "attributes": {
+      "Addr_type": "Subaddress",
+      "Match_addr": "13215 SE Mill Plain Blvd, Suite C5, Vancouver, Washington, 98684",
+      "Place_addr": "13215 SE Mill Plain Blvd, Suite C5, Vancouver, Washington, 98684",
+      "City": "Vancouver"
+     }
+    },
+    {
+     "score": 97.83,
+     "location": {
+      "x": -122.53645,
+      "y": 45.618909
+     },
+     "attributes": {
+      "Addr_type": "StreetAddress",
+      "Match_addr": "13215 SE Mill Plain Blvd, Vancouver, Washington, 98684",
+      "Place_addr": "13215 SE Mill Plain Blvd, Vancouver, Washington, 98684",
+      "City": "Vancouver"
+     }
+    }
+   ]
+  },
+  {
+   "SingleLine": "Awan Ice Cream, Venice",
+   "countryCode": null,
+   "candidates": [
+    {
+     "score": 86.67,
+     "location": {
+      "x": 12.33013,
+      "y": 45.4374
+     },
+     "attributes": {
+      "Addr_type": "POI",
+      "Match_addr": "ICE Cream Venezia",
+      "Place_addr": "Calle del Scaleter, 30125, Venezia",
+      "City": "Venezia"
+     }
+    },
+    {
+     "score": 86.67,
+     "location": {
+      "x": 12.331827,
+      "y": 45.432902
+     },
+     "attributes": {
+      "Addr_type": "POI",
+      "Match_addr": "Ice Cream",
+      "Place_addr": "Calle Zaguri 2624, 30124, Venezia",
+      "City": "Venezia"
+     }
+    },
+    {
+     "score": 80.35,
+     "location": {
+      "x": 47.805126,
+      "y": 30.541545
+     },
+     "attributes": {
+      "Addr_type": "POI",
+      "Match_addr": "VENICE Ice Cream",
+      "Place_addr": "Basra",
+      "City": "Basra"
+     }
+    }
+   ]
+  }
+ ]
+}
