@@ -487,7 +487,15 @@ The guards, in the order they bite:
   and friends is rejected however well it scores.
 - **The match must be near its own city.** Each city is geocoded once as a
   rough anchor; a hit further than `RADIUS_KM` (60) away is the right name in
-  the wrong metro.
+  the wrong metro. The anchor is asked with the state or country the location
+  text names ("San Jose, CA", or ArcGIS's `countryCode`), or, when the text
+  names none, the one the corpus agrees the city means (`region_hints`: four
+  in five of at least five stated texts). A bare "San Jose" is Costa Rica and
+  a bare "Venice" is Italy, so a California answer measured against them was
+  refused and a same-named place abroad kept.
+- **A full street address with its ZIP or postcode is trusted.** The match
+  for that query is taken however far the anchor is: it leaves nothing to
+  guess.
 - **`score >= 80`.** A floor against the tail, not a fine discriminator — in
   practice the score distribution is sharply bimodal.
 - **x is longitude, y is latitude.** Asserted, because swapping them is the

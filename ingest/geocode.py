@@ -102,17 +102,137 @@ def km(a_lat, a_lon, b_lat, b_lon) -> float:
     return math.hypot(dx, dy)
 
 
-def city_anchor(city: str, cache: dict) -> tuple[float, float] | None:
+US_STATES = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR", "california": "CA",
+    "colorado": "CO", "connecticut": "CT", "delaware": "DE", "florida": "FL", "georgia": "GA",
+    "hawaii": "HI", "idaho": "ID", "illinois": "IL", "indiana": "IN", "iowa": "IA",
+    "kansas": "KS", "kentucky": "KY", "louisiana": "LA", "maine": "ME", "maryland": "MD",
+    "massachusetts": "MA", "michigan": "MI", "minnesota": "MN", "mississippi": "MS",
+    "missouri": "MO", "montana": "MT", "nebraska": "NE", "nevada": "NV",
+    "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM", "new york": "NY",
+    "north carolina": "NC", "north dakota": "ND", "ohio": "OH", "oklahoma": "OK",
+    "oregon": "OR", "pennsylvania": "PA", "rhode island": "RI", "south carolina": "SC",
+    "south dakota": "SD", "tennessee": "TN", "texas": "TX", "utah": "UT", "vermont": "VT",
+    "virginia": "VA", "washington": "WA", "west virginia": "WV", "wisconsin": "WI",
+    "wyoming": "WY", "district of columbia": "DC", "dc": "DC", "d c": "DC",
+}
+STATE_ABBR = set(US_STATES.values()) - {"LA"}   # "Koreatown, LA" is Los Angeles, never Louisiana
+# Countries a location text names at its end, as ArcGIS countryCode values
+# (ISO 3166-1 alpha-3). Only the ones the corpus visits; anything else keeps
+# the bare-city anchor it always had.
+COUNTRIES = {
+    "usa": "USA", "us": "USA", "united states": "USA", "united states of america": "USA",
+    "canada": "CAN", "mexico": "MEX", "uk": "GBR", "united kingdom": "GBR", "england": "GBR",
+    "scotland": "GBR", "wales": "GBR", "ireland": "IRL", "france": "FRA", "italy": "ITA",
+    "italia": "ITA", "spain": "ESP", "espana": "ESP", "portugal": "PRT", "germany": "DEU",
+    "netherlands": "NLD", "belgium": "BEL", "switzerland": "CHE", "austria": "AUT",
+    "denmark": "DNK", "sweden": "SWE", "norway": "NOR", "greece": "GRC", "turkey": "TUR",
+    "japan": "JPN", "south korea": "KOR", "korea": "KOR", "taiwan": "TWN", "china": "CHN",
+    "hong kong": "HKG", "singapore": "SGP", "thailand": "THA", "vietnam": "VNM",
+    "philippines": "PHL", "indonesia": "IDN", "malaysia": "MYS", "india": "IND",
+    "australia": "AUS", "new zealand": "NZL", "costa rica": "CRI", "colombia": "COL",
+    "peru": "PER", "argentina": "ARG", "brazil": "BRA", "chile": "CHL", "bahamas": "BHS",
+    "the bahamas": "BHS", "egypt": "EGY", "morocco": "MAR", "israel": "ISR", "uae": "ARE",
+}
+CANADA = {"bc": "BC", "b c": "BC", "british columbia": "BC", "ontario": "ON", "quebec": "QC", "alberta": "AB"}
+US_ZIP = re.compile(r"\b(?:[A-Z]{2}\s+)?\d{5}(?:-\d{4})?\s*(?:,?\s*(?:USA|United States|US))?\s*$", re.I)
+POSTCODE = re.compile(
+    r"\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b"           # UK: SE1 9AL
+    r"|\b[A-Z]\d[A-Z]\s?\d[A-Z]\d\b")                # Canada: V6H 3R9
+EU_POSTCODE = re.compile(
+    r",\s*\d{4,5}\s+[^\W\d_]"                        # most of Europe, a later part, before the city: , 20121 Milano
+    r"|,\s*\d{5}\s*(?:,|$)")                         # or a part of its own: Calle del Scaleter, 30125, Venezia
+
+
+def region_of(location_text: str | None) -> tuple[str | None, str | None]:
+    """(US state, ArcGIS countryCode) a location text states at its end, else (None, None).
+
+    "2690 Union Ave, San Jose, CA" -> ("CA", "USA"); "Venice, Italy" ->
+    (None, "ITA"); "Vancouver, BC" -> ("BC", "CAN"). Read from the end only:
+    the middle of an address is full of words that look like states
+    ("Washington Blvd") and are not.
+    """
+    parts = [p.strip() for p in (location_text or "").split(",") if p.strip()]
+    # a trailing ZIP or "USA" is read past ("Seattle, Washington, 98101"); a
+    # bare five-digit number names no country ("8 rue de Lévis, 75017")
+    while parts and re.fullmatch(r"(?:\d{5}(?:-\d{4})?|usa|u\.s\.a\.|united states|us)", parts[-1], re.I):
+        parts = parts[:-1]
+    if not parts:
+        return None, None
+    last = parts[-1]
+    m = re.fullmatch(r"([A-Za-z]{2})\s+\d{5}(?:-\d{4})?", last)
+    if m and m.group(1).upper() in STATE_ABBR:
+        return m.group(1).upper(), "USA"
+    low = normalize(re.sub(r"[\s\d-]+$", "", last))     # "Italy 00186"
+    if low in US_STATES:
+        return US_STATES[low], "USA"
+    if last.upper() in STATE_ABBR and len(last) == 2:
+        return last.upper(), "USA"
+    if low in CANADA:
+        return CANADA[low], "CAN"
+    if low in COUNTRIES:
+        st = region_of(", ".join(parts[:-1]))[0] if COUNTRIES[low] == "USA" else None
+        return st, COUNTRIES[low]
+    return None, None
+
+
+def has_postcode(location_text: str | None) -> bool:
+    """A street address carrying a ZIP or postcode: precise enough that the
+    geocoder's own match beats any city anchor."""
+    t = location_text or ""
+    m = US_ZIP.search(t) or POSTCODE.search(t) or EU_POSTCODE.search(t)
+    return bool(m) and has_street_number(t[:m.start()] + ", " + t[m.end():])   # a number besides the postcode
+
+
+HINT_MIN, HINT_SHARE = 5, 0.8
+
+
+def region_hints(places) -> dict:
+    """{normalized city: (state, countryCode)} where the corpus agrees what a
+    city name means: of the places named after it whose location text states
+    a region, HINT_MIN or more, and HINT_SHARE of them the same one. "San
+    Jose" is California in every one of its 19 stated texts, so a bare "San
+    Jose" is anchored there too; "Venice" (Italy 9, California 5) gets no
+    hint and keeps the bare anchor. places: dicts with "city" and "loc", as
+    db.places_to_geocode returns them."""
+    seen: dict[str, dict] = {}
+    for p in places:
+        r = region_of(p.get("loc"))
+        if p.get("city") and r != (None, None):
+            c = seen.setdefault(normalize(p["city"]), {})
+            c[r] = c.get(r, 0) + 1
+    out = {}
+    for city, c in seen.items():
+        r, n = max(c.items(), key=lambda kv: kv[1])
+        if sum(c.values()) >= HINT_MIN and n >= HINT_SHARE * sum(c.values()):
+            out[city] = r
+    return out
+
+
+def city_anchor(city: str, cache: dict, location_text: str | None = None,
+                hint: tuple[str | None, str | None] | None = None) -> tuple[float, float] | None:
     """Rough coordinates for a city, used only as a sanity anchor.
 
     A centroid is never good enough to publish as a pin, but it is exactly
     good enough to notice that a "Starbucks, Pasadena" match came back in
     Connecticut. Cached: a run has far fewer distinct cities than places.
+
+    Asked with the state or country the location text names: a bare "San
+    Jose" is San Jose, Costa Rica, a bare "Venice" is Venice, Italy, and
+    "Cambridge" and "Vancouver" are in England and British Columbia, so
+    every California, Massachusetts and Washington match was refused for
+    being 60 km from the wrong anchor (and a same-named place there taken).
+    A text that names no region takes the corpus's hint for the city, if
+    there is one (region_hints).
     """
-    key = normalize(city)
+    state, country = region_of(location_text)
+    if (state, country) == (None, None) and hint:
+        state, country = hint
+    query = f"{city}, {state}" if state else city
+    key = f"{normalize(city)}|{state or ''}|{country or ''}"
     if key not in cache:
         try:
-            cands = arcgis(city)
+            cands = arcgis(query, country=country)
             loc = (cands[0].get("location") or {}) if cands else {}
             cache[key] = ((float(loc["y"]), float(loc["x"]))
                           if loc.get("x") is not None else None)
@@ -155,14 +275,17 @@ def build_queries(name: str, location_text: str | None, city: str | None,
     return list(dict.fromkeys(queries))   # dedupe, keep order
 
 
-def arcgis(query: str, timeout: int = 25) -> list[dict]:
-    url = ARCGIS + "?" + urllib.parse.urlencode({
+def arcgis(query: str, timeout: int = 25, country: str | None = None) -> list[dict]:
+    params = {
         "SingleLine": query, "f": "json", "maxLocations": 3,
         # English labels where ArcGIS has them: "Shibuya, Tokyo", not 渋谷区.
         # No effect on US results, which are English already.
         "langCode": "EN",
         "outFields": "Match_addr,Place_addr,Addr_type,City",
-    })
+    }
+    if country:
+        params["countryCode"] = country       # ISO 3166-1, limits the search to that country
+    url = ARCGIS + "?" + urllib.parse.urlencode(params)
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
         return (json.load(r) or {}).get("candidates") or []
 
@@ -220,7 +343,7 @@ def evaluate(cand: dict, name: str) -> dict | None:
 
 def resolve(name: str, location_text: str | None, city: str | None,
             sleep: float = 1.1, anchors: dict | None = None,
-            native: str | None = None) -> dict:
+            native: str | None = None, hint: tuple | None = None) -> dict:
     """Resolve one place. Never raises for a bad match -- records why instead."""
     if not city:
         # Without a city there is nothing to verify an answer against, and an
@@ -232,7 +355,11 @@ def resolve(name: str, location_text: str | None, city: str | None,
         return {"flag": "AMBIGUOUS", "precision": "none", "query": None}
 
     anchors = {} if anchors is None else anchors
-    anchor = city_anchor(city, anchors)
+    anchor = city_anchor(city, anchors, location_text, hint)
+    # A query that carried a full street address with its ZIP or postcode is
+    # trusted over the anchor: "2690 Union Ave, San Jose, CA 95124" leaves the
+    # geocoder nothing to guess, and the anchor is the coarser of the two.
+    sure = location_text if has_postcode(location_text) else None
 
     best_seen = 0.0
     for i, query in enumerate(build_queries(name, location_text, city, native)):
@@ -250,7 +377,8 @@ def resolve(name: str, location_text: str | None, city: str | None,
                 continue
             # The match must be in the city we asked about. A high score on
             # the right name in the wrong metro is still the wrong restaurant.
-            if anchor and km(anchor[0], anchor[1], got["lat"], got["lon"]) > RADIUS_KM:
+            if (anchor and not (sure and sure in query)
+                    and km(anchor[0], anchor[1], got["lat"], got["lon"]) > RADIUS_KM):
                 continue
             got["query"] = query
             got["source"] = "arcgis"

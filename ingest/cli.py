@@ -1529,11 +1529,14 @@ def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
         return
     print(f"{len(todo)} places to resolve (most-reviewed first)")
     counts, anchors = {}, {}   # anchors: city -> centroid, fetched once each
+    # what the corpus says each city name means, for texts that do not say
+    hints = geocode.region_hints(db.places_to_geocode(conn, redo=True))
     for i, p in enumerate(todo, 1):
         if i > 1:
             time.sleep(sleep)
         got = geocode.resolve(p["name"], p["loc"], p["city"], sleep=sleep,
-                              anchors=anchors, native=p.get("native"))
+                              anchors=anchors, native=p.get("native"),
+                              hint=hints.get(geocode.normalize(p["city"] or "")))
         db.save_place(conn, p["place_key"], p["name"], p["city"], got, now_iso())
         outcome = got.get("flag") or got.get("precision") or "?"
         counts[outcome] = counts.get(outcome, 0) + 1

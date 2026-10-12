@@ -182,7 +182,7 @@ def test_geocoding_tries_the_native_name_first() -> None:
                           "Place_addr": "渋谷区", "City": "Shibuya"}}
     orig_arcgis, orig_anchor = geocode.arcgis, geocode.city_anchor
     geocode.arcgis = lambda q, timeout=25: calls.append(q) or [poi]
-    geocode.city_anchor = lambda city, cache: (35.68, 139.69)
+    geocode.city_anchor = lambda city, cache, location_text=None, hint=None: (35.68, 139.69)
     try:
         got = geocode.resolve("Menya Tonichichi", None, "Tokyo", sleep=0, native="麺屋 猪一")
     finally:
