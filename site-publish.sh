@@ -111,10 +111,12 @@ rm -rf "$TMP"
 [ -n "$HELD" ] && echo "site: held back until they have a logo:$HELD"
 # The picked dish frames, for supabase/upload_frames.py to push to storage.
 # Gated on the same switch as the frames pass, so "frames off" means
-# nothing about them moves either.
+# nothing about them moves either. Hard links, not copies (--link-dest is
+# the source itself): the two trees are on one disk that is nearly full,
+# and a second copy of every frame would cost ~3 GB for nothing.
 if [ "${RUN_FRAMES:-0}" = "1" ] && [ -d media/frames ]; then
   mkdir -p "$SITE/src/frames"
-  rsync -a --delete media/frames/ "$SITE/src/frames/"
+  rsync -a --delete --link-dest="$PWD/media/frames" media/frames/ "$SITE/src/frames/"
 fi
 
 # 3. Build: names for new creators, the index (twice, around the roster

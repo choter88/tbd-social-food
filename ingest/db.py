@@ -130,6 +130,13 @@ def connect() -> sqlite3.Connection:
         conn.commit()
     # url_ok() runs once per pending URL, thousands of times a run.
     conn.execute("CREATE INDEX IF NOT EXISTS posts_url ON posts(url)")
+    # The latest extraction of a post, its mentions, their items: asked once
+    # per reel by frames_todo (latest_items, frame_state) and the exports.
+    # Without these each lookup scanned the table -- `frames_todo` ran for
+    # more than fifteen minutes on 14k posts without finishing.
+    conn.execute("CREATE INDEX IF NOT EXISTS extractions_post ON extractions(post_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS mentions_extraction ON mentions(extraction_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS items_mention ON items(mention_id)")
     return conn
 
 

@@ -52,9 +52,16 @@ VARIANTS = {
                  label="Production: Haiku + few-shot, cached, 800px"),
     "p640": dict(model="claude-haiku-4-5", height=640, fewshot=True, cache=True,
                  label="Production at 640px"),
+    # 2026-10-10: production moved to Haiku 5.5 (a tenth of 4.5's price);
+    # judged against p800, the Haiku 4.5 production it replaces.
+    "h55low": dict(model="claude-haiku-5-5", height=800, fewshot=True, cache=True,
+                   effort="low", label="Haiku 5.5, effort low (production)"),
+    "h55med": dict(model="claude-haiku-5-5", height=800, fewshot=True, cache=True,
+                   effort="medium", label="Haiku 5.5, effort medium"),
 }
 # $/MTok, first-party. Cache write 1.25x in, cache read 0.1x in.
-PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-sonnet-5": (2.0, 10.0), "claude-opus-5": (5.0, 25.0)}
+PRICES = {"claude-haiku-4-5": (1.0, 5.0), "claude-haiku-5-5": (0.10, 0.50),
+          "claude-sonnet-5": (2.0, 10.0), "claude-opus-5": (5.0, 25.0)}
 
 METRICS = [
     {"id": "names_ok", "kind": "binary", "label": "Names"},

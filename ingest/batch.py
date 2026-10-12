@@ -12,6 +12,8 @@ Every succeeded result's usage is logged to api_calls at batch prices.
 
 import json
 import os
+import queue
+import threading
 import time
 
 import anthropic
@@ -69,6 +71,32 @@ def ended(client, batch_id) -> bool:
     return client.messages.batches.retrieve(batch_id).processing_status == "ended"
 
 
+# How far back the listing is read before falling back to one retrieve per
+# batch still unseen.
+LIST_DEPTH = 2000
+
+
+def ended_of(client, ids) -> set:
+    """Which of these batches have ended, from the batch listing (newest
+    first, 100 to a page) rather than a retrieve per batch. A 1 fps frames
+    chunk is ~75 batches -- two requests fit in BATCH_MAX_BYTES -- and with
+    four chunks in flight a retrieve each meant ~300 calls every POLL_S, an
+    invitation to rate limits that would fail a chunk already paid for. The
+    rare id the listing does not reach is retrieved on its own."""
+    want, done, seen = set(ids), set(), 0
+    for b in client.messages.batches.list(limit=100):
+        seen += 1
+        if b.id in want:
+            want.discard(b.id)
+            if b.processing_status == "ended":
+                done.add(b.id)
+            if not want:
+                break
+        if seen >= LIST_DEPTH:
+            break
+    return done | {b for b in want if ended(client, b)}
+
+
 def results(client, batch_id, kind, refs=None):
     """(custom_id, message or None, error text or None) for each result of an
     ended batch, logging each success's usage at batch prices."""
@@ -101,13 +129,55 @@ def run(requests, kind, refs=None, *, client=None, timeout_s=24 * 3600, log=prin
     log(f"{kind}: {len(requests)} requests in {len(ids)} batch(es)")
     out, pending, start = {}, list(ids), time.monotonic()
     while pending:
-        for b in list(pending):
-            if ended(client, b):
-                for cid, msg, err in results(client, b, kind, refs):
-                    out[cid] = (msg, err)
-                pending.remove(b)
+        for b in ended_of(client, pending):
+            for cid, msg, err in results(client, b, kind, refs):
+                out[cid] = (msg, err)
+            pending.remove(b)
         if pending:
             if time.monotonic() - start > timeout_s:
                 raise TimeoutError(f"{len(pending)} {kind} batch(es) still running: {pending}")
             time.sleep(POLL_S)
     return out
+
+
+def overlapped(chunks, run, done, limit=4):
+    """run(chunk) on worker threads, at most `limit` at a time, while the
+    caller's `chunks` generator prepares the next one; done(chunk, result)
+    is called on THIS thread as each finishes, so it may use the caller's
+    sqlite connection. A chunk whose run raised comes back with the
+    exception as its result rather than ending the others.
+
+    Waiting on one batch at a time is mostly waiting: a backfill of ~17k
+    reels is ~115 chunks, each idle for its batch's turnaround (minutes to
+    an hour) while nothing else happens. With a few in flight the run takes
+    about as long as preparing the chunks.
+
+    Daemon threads on purpose: Ctrl+C ends the run now instead of waiting on
+    batches that can take hours. What was in flight is abandoned -- already
+    paid for, and asked again by the next run, since nothing was stored.
+    """
+    finished = queue.Queue()
+    inflight = 0
+
+    def work(chunk):
+        try:
+            out = run(chunk)
+        except Exception as e:          # handed back, never lost on a thread
+            out = e
+        finished.put((chunk, out))
+
+    def take():
+        nonlocal inflight
+        chunk, out = finished.get()
+        inflight -= 1
+        done(chunk, out)
+
+    for chunk in chunks:
+        while inflight >= limit:
+            take()
+        threading.Thread(target=work, args=(chunk,), daemon=True).start()
+        inflight += 1
+        while not finished.empty():
+            take()
+    while inflight:
+        take()

@@ -33,11 +33,16 @@
     <key>StandardErrorPath</key>
     <string>/Users/choclaw/tbd-social-food/scheduled.log</string>
 
-    <!-- Homebrew's bin is not on launchd's default PATH; ffmpeg lives there. -->
+    <!-- Homebrew's bin is not on launchd's default PATH; ffmpeg lives there.
+         RUN_FRAMES=1: frame whatever reached the map since the last build
+         (the backfill of every reel on it finished 2026-10-11), and link
+         media/frames/ into the site checkout. See FRAMES_RUNBOOK.md. -->
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
         <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>RUN_FRAMES</key>
+        <string>1</string>
     </dict>
 </dict>
 </plist>

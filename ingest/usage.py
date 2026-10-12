@@ -6,9 +6,12 @@ Before this (2026-10-05) spend was estimated from count_tokens samples; now
 so record() swallows its own failures.
 
 Rates are USD per million tokens, from the Pricing page
-(platform.claude.com/docs/en/about-claude/pricing, fetched 2026-10-05):
-base input, 5-minute cache write, cache read, output. The Batch API halves
-every token price; web search is $10 per 1,000 searches either way.
+(platform.claude.com/docs/en/about-claude/pricing, fetched 2026-10-05;
+Haiku 5.5 added 2026-10-10): base input, 5-minute cache write, cache read,
+output. A 1-hour cache write is twice the base input price on every model.
+The Batch API halves every token price; web search is $10 per 1,000
+searches either way. Haiku 5.5's rates are for prompts up to 100K tokens
+(5x beyond); nothing here sends one that long.
 """
 
 import os
@@ -18,6 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 PRICES = {
     "claude-haiku-4-5": (1.00, 1.25, 0.10, 5.00),
+    "claude-haiku-5-5": (0.10, 0.125, 0.01, 0.50),
     "claude-sonnet-5": (2.00, 2.50, 0.20, 10.00),
     "claude-sonnet-5-5": (2.00, 2.50, 0.20, 10.00),
     "claude-opus-5": (5.00, 6.25, 0.50, 25.00),
@@ -61,7 +65,11 @@ def cost(model, u, batch=False):
     p = PRICES.get(base_model(model))
     if p is None or u is None:
         return None
-    tokens = (_n(u, "input_tokens") * p[0] + _n(u, "cache_creation_input_tokens") * p[1]
+    # cache_creation_input_tokens counts both TTLs; the breakdown says how
+    # many were the 1-hour kind, which costs 2x base input rather than 1.25x
+    written = _n(u, "cache_creation_input_tokens")
+    hour = _n(getattr(u, "cache_creation", None), "ephemeral_1h_input_tokens")
+    tokens = (_n(u, "input_tokens") * p[0] + (written - hour) * p[1] + hour * 2 * p[0]
               + _n(u, "cache_read_input_tokens") * p[2] + _n(u, "output_tokens") * p[3]) / 1e6
     return tokens * (0.5 if batch else 1.0) + _searches(u) * WEB_SEARCH_USD
 

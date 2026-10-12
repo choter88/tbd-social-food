@@ -59,19 +59,31 @@ ingest extract-batch --drain --timeout "${EXTRACT_DRAIN_S:-3600}" || true
 # is done, so an interrupted run just picks up where it stopped next time.
 # Frame extraction: OFF by default.
 #
-# `ingest frames` is the last read of each stored video -- a 1 fps archive
-# strip, a transcript with timestamps, and one dish frame per dish. It costs
-# real money per reel (a model call each), so it does not run on a schedule
-# without being asked for. The code is complete and tested; this is a switch,
-# not a stub. To turn it on for a run, or permanently:
+# `ingest frames` picks one frame per dish (plus a hero and a venue frame)
+# for every reel the site publishes, and stores a timestamped transcript.
+# It costs real money per reel (a model call each, through the Batch API),
+# so it does not run on a schedule without being asked for. The code is
+# complete and tested; this is a switch, not a stub. To turn it on for a
+# run, or permanently:
 #
-#     RUN_FRAMES=1 ./run-ingest.sh          # one run
+#     RUN_FRAMES=1 ./publish.sh             # one run
 #     export RUN_FRAMES=1                   # or set it in the environment
 #
-# See FRAMES_RUNBOOK.md before enabling it on a full corpus.
+# Run the backfill by hand first (FRAMES_RUNBOOK.md): here it would hold
+# the night's site publish until every batch of ~17k reels came back.
+#
+# Scope is the site's last build -- exactly the reels on the map, which our
+# own geocoded-place test both under- and over-counts (7.8k published reels
+# it misses, 1.2k unpublished it includes; 2026-10-10). A reel first
+# published tonight is framed tomorrow.
 if [ "${RUN_FRAMES:-0}" = "1" ]; then
   echo "--- frames ---"
-  ingest frames
+  SITE_INDEX="${NOMNOM_DIR:-$(cd .. && pwd)/nomnom-publish}/src/places.json"
+  if [ -s "$SITE_INDEX" ]; then
+    ingest frames --published "$SITE_INDEX"
+  else
+    ingest frames
+  fi
 else
   echo "--- frames: off (set RUN_FRAMES=1 to enable) ---"
 fi
@@ -89,6 +101,13 @@ ingest status
 # only step left is Replit's pull + Publish. Its own script -- see
 # site-publish.sh. A failure there does not fail the rest of publishing.
 ./site-publish.sh || true
+
+# Off-machine copy of reels.db, the frames, the archive and the videos
+# (backup.sh; a no-op until ./b2-setup.sh has stored a key). Last, so a
+# slow upload never holds up the site; it has its own lock, and the first
+# full upload is run by hand.
+echo "--- backup ---"
+./backup.sh || echo "backup did not finish -- the next run picks up where it stopped"
 
 echo "=== $(date '+%F %T') publish done ==="
 }

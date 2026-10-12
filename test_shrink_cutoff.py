@@ -33,6 +33,18 @@ def test_recent_videos_skipped_and_swept_later() -> None:
         assert probed == ["new.mp4"], probed
 
 
+def test_parse_height() -> None:
+    """ffprobe's csv writer appends an empty field for a stream that carries
+    side data (iPhone HDR uploads): "1920,". Reading that as "can't tell"
+    left 434 videos (11 GB) at 1080p, every night, as already small."""
+    assert fetch.parse_height("1920,\n") == 1920
+    assert fetch.parse_height("800\n") == 800
+    assert fetch.parse_height("1280,\n720\n") == 1280      # first video stream
+    assert fetch.parse_height("") == 0
+    assert fetch.parse_height("N/A\n") == 0
+
+
 if __name__ == "__main__":
+    test_parse_height()
     test_recent_videos_skipped_and_swept_later()
     print("shrink cutoff checks passed")

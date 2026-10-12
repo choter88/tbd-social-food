@@ -1,7 +1,9 @@
 """The `ingest` CLI: url | batch | reextract | status."""
 
 import argparse
+import collections
 import csv
+import itertools
 import json
 import os
 import random
@@ -447,13 +449,18 @@ def prune_urls(conn, path: str, keep: int, dry_run: bool,
 
 
 def cmd_reextract(conn, post_id: int | None, failed_only: bool = False,
-                  missing_only: bool = False) -> None:
+                  missing_only: bool = False, off_map: str | None = None,
+                  use_batch: bool = False) -> None:
     """Re-run extraction over stored transcripts.
 
     With no flags this re-extracts EVERY post, which is the point when the
     prompt or model changes -- and thousands of API calls when it does not.
     --failed and --missing narrow it to the posts that actually need it,
     which is what you want after an outage or a lapsed credit balance.
+    --off-map INDEX narrows it to the reels the site's built index does not
+    show: recategorizing them with a newer model is how a reel misread as
+    `other`, or read without its city, reaches the map. --batch sends the
+    requests through the Batch API at half price.
     """
     # Only posts that made it through transcription have anything to extract.
     q = ("SELECT id, shortcode, caption, transcript, duration_seconds, language "
@@ -469,26 +476,97 @@ def cmd_reextract(conn, post_id: int | None, failed_only: bool = False,
         # written for it. A run killed between the transcript commit and
         # the extraction call leaves posts here.
         q += " AND NOT EXISTS (SELECT 1 FROM extractions e WHERE e.post_id = posts.id)"
-    rows = conn.execute(q, args).fetchall()
+    rows = conn.execute(q + " ORDER BY id", args).fetchall()
+    if off_map:
+        shown = published_shortcodes(off_map)
+        rows = [r for r in rows if r["shortcode"] not in shown]
     if not rows:
         print("nothing to re-extract")
         return
-    if post_id is None and not (failed_only or missing_only):
+    if post_id is None and not (failed_only or missing_only or off_map):
         print(f"re-extracting ALL {len(rows)} posts — one API call each. "
               f"--failed or --missing if you only meant the broken ones.",
               file=sys.stderr)
+    if use_batch:
+        reextract_by_batch(conn, rows)
+        return
     for row in rows:
         print(f"-> post {row['id']}")
-        video = fetch.video_path(row["shortcode"])
-        if video is None:
-            # audio-only download from before frames existed; still works,
-            # just without on-screen text
-            print("   no video on disk — extracting from caption + transcript only")
-            frames = []
-        else:
-            frames = fetch.sample_frames(video, row["duration_seconds"] or 0)
-        run_extraction(conn, row["id"], row["caption"], row["transcript"], frames,
-                       language=row["language"])
+        run_extraction(conn, row["id"], row["caption"], row["transcript"],
+                       sample_for_extraction(row), language=row["language"])
+
+
+def sample_for_extraction(row) -> list[bytes]:
+    """The frames extraction reads: from the video, or from the archive --
+    which keeps every second, enough to read on-screen text from -- once the
+    video is gone. None at all for an audio-only download from before frames
+    existed; extraction still works from the caption and transcript."""
+    source = fetch.video_path(row["shortcode"]) or frames.archive_source(row["shortcode"])
+    return fetch.sample_frames(source, row["duration_seconds"] or 0) if source else []
+
+
+REEXTRACT_CHUNK = int(os.environ.get("REEXTRACT_CHUNK", "300"))
+
+
+def reextract_by_batch(conn, rows) -> None:
+    """Re-extract these posts through the Batch API, in chunks -- the same
+    request and the same storing as extract_batch, but on its own batches
+    rather than the shared extract_queue, which the long-running `ingest
+    run` drains whole. A request that fails leaves the post's current
+    extraction standing; rerun to retry."""
+    tally = {}
+
+    def count(k):
+        tally[k] = tally.get(k, 0) + 1
+
+    def request(row):
+        return extract.request_params(row["caption"], row["transcript"],
+                                      sample_for_extraction(row), language=row["language"])
+
+    def chunks():
+        ready = {}
+        for i, (row, got) in enumerate(ordered_map(rows, request, FRAMES_PREP_WORKERS), 1):
+            if i % 100 == 0 or i == len(rows):
+                print(f"[{i}/{len(rows)}] prepared", flush=True)
+            if isinstance(got, Exception):
+                print(f"   post {row['id']}: {got}")
+                count("failed")
+                continue
+            ready[f"p{row['id']}"] = (row, got)
+            if len(ready) >= REEXTRACT_CHUNK:
+                yield ready
+                ready = {}
+        if ready:
+            yield ready
+
+    def send(ready):
+        reqs = [{"custom_id": cid, "params": params} for cid, (_, params) in ready.items()]
+        for _, (row, _) in list(ready.items()):
+            ready[f"p{row['id']}"] = (row, None)        # the frames are sent; let them go
+        return batch.run(reqs, "extract", refs={cid: str(r["id"]) for cid, (r, _) in ready.items()})
+
+    def store(ready, got):
+        if isinstance(got, Exception):
+            print(f"   extraction batch of {len(ready)} failed: {batch.why(got)}")
+            got = {}
+        for cid, (row, _) in ready.items():
+            msg, err = got.get(cid, (None, "missing from the batch results"))
+            try:
+                if msg is None:
+                    raise RuntimeError(err)
+                data, raw = extract.finish(msg, row["caption"], row["transcript"])
+            except Exception as e:
+                print(f"   post {row['id']}: kept its extraction -- {e}")
+                count("failed")
+                continue
+            db.insert_extraction(conn, row["id"], msg.model, data, raw, now_iso())
+            conn.execute("UPDATE posts SET status = 'ok', error = NULL WHERE id = ?", (row["id"],))
+            conn.commit()
+            count(data.get("content_type") or "no type")
+
+    print(f"re-extracting {len(rows)} posts through the Batch API with {extract.model_id()}")
+    batch.overlapped(chunks(), send, store, limit=FRAMES_INFLIGHT)
+    print("\n" + ", ".join(f"{n} {k}" for k, n in sorted(tally.items(), key=lambda x: -x[1])))
 
 
 # Everything food-related except cooking at home and off-topic reels. These
@@ -1597,7 +1675,7 @@ def published_shortcodes(path: str) -> frozenset:
 
 def frames_todo(conn, limit: int | None, post_id: int | None,
                 force: bool, everything: bool = False,
-                published: str | None = None) -> list:
+                published: str | None = None, archive: bool = False) -> list:
     """Posts that still want frame work, oldest first.
 
     Done-ness is the existence of rows and files, never a single flag: a post
@@ -1606,7 +1684,11 @@ def frames_todo(conn, limit: int | None, post_id: int | None,
 
     Limited to reels that reach the map unless `everything`. An unmapped reel
     keeps its video, so nothing is lost -- it simply waits until geocoding or
-    a re-extraction gives it somewhere to appear.
+    a re-extraction gives it somewhere to appear. `published` (the site's
+    places.json) is the exact answer to "reaches the map"; without it, a
+    geocoded place in our own table stands in for it.
+
+    A missing archive only counts as work with `archive`.
     """
     where, args = "", []
     keep = None
@@ -1626,13 +1708,14 @@ def frames_todo(conn, limit: int | None, post_id: int | None,
              WHERE p.status = 'ok'{where}
              ORDER BY p.id""", args).fetchall()
     todo = []
+    videos = fetch.video_shortcodes()
     for r in rows:
         if keep is not None and r["shortcode"] not in keep:
             continue
-        # A reel is workable from its archive strip alone once the video
-        # has been pruned -- that is the whole point of keeping the strip.
-        if (fetch.video_path(r["shortcode"]) is None
-                and not frames.strip_is_complete(r["shortcode"], r["duration_seconds"])):
+        # A reel is workable from its archive alone once the video has been
+        # pruned -- that is the whole point of keeping the archive.
+        if (r["shortcode"] not in videos
+                and not frames.archive_is_complete(r["shortcode"], r["duration_seconds"])):
             continue
         if force:
             todo.append(r)
@@ -1642,7 +1725,7 @@ def frames_todo(conn, limit: int | None, post_id: int | None,
         st = db.frame_state(conn, r["id"])
         needs = (
             (r["segments"] is None and not r["low_content"])
-            or not frames.strip_is_complete(r["shortcode"], r["duration_seconds"])
+            or (archive and not frames.archive_is_complete(r["shortcode"], r["duration_seconds"]))
             or (wants_call and (not st["has_post_frames"] or st["missing_items"]))
         )
         if needs:
@@ -1650,46 +1733,53 @@ def frames_todo(conn, limit: int | None, post_id: int | None,
     return todo[:limit] if limit else todo
 
 
-def run_frames_for_post(conn, row, model: str | None, force: bool) -> str:
-    """One post: strip, transcript, and (for published types) the model call.
+def run_frames_for_post(conn, row, model: str | None, force: bool,
+                        archive: bool = False, effort: str | None = None) -> str:
+    """One post: transcript, (archive,) and for published types the model call.
 
     Returns a one-word outcome for the run summary. Never raises: one bad
     reel must not end a run that has hours of others to get through.
     """
-    outcome, ctx = prepare_frames(conn, row, model, force)
+    outcome, ctx = prepare_frames(conn, row, model, force, archive)
     if ctx is None:
         return outcome
     try:
-        raw_reply, _ = frames.pick(*ctx["args"], model, log_ref=row["shortcode"])
+        raw_reply, _ = frames.pick(*ctx["args"], model, log_ref=row["shortcode"],
+                                   effort=effort)
+        return store_frames(conn, row, ctx, raw_reply, model)
     except Exception as e:
         print(f"   pick failed: {e}")
         return "failed"
-    return store_frames(conn, row, ctx, raw_reply, model)
 
 
-def prepare_frames(conn, row, model: str | None, force: bool):
-    """Steps 1-2 (strip, transcript) and the model question for step 3.
-    Returns (outcome, None) when no model call is needed, else
-    (None, ctx) with ctx["args"] for frames.pick / frames.pick_params."""
+def prepare_frames(conn, row, model: str | None, force: bool, archive: bool = False):
+    """Steps 1-2 (archive when asked, transcript) and the model question for
+    step 3. Returns (outcome, None) when no model call is needed, else
+    (None, ctx) with ctx["args"] for frames.pick / frames.pick_params.
+
+    Reads the video, or the archive once the video is gone: the archive
+    keeps every second the model is shown, and the audio."""
     sc, pid = row["shortcode"], row["id"]
     video = fetch.video_path(sc)
-    have_strip = frames.strip_is_complete(sc, row["duration_seconds"])
-    if video is None and not have_strip:
+    have_archive = frames.archive_is_complete(sc, row["duration_seconds"])
+    if video is None and not have_archive:
         return "skipped", None
 
-    # 1. the archive strip -- the thing that replaces the video
-    if video is not None and (force or not have_strip):
+    # 1. the archive -- the thing that replaces the video. Opt-in: while the
+    # video is kept it only duplicates it.
+    if archive and video is not None and (force or not have_archive):
         try:
-            frames.build_strip(video, sc)
+            frames.build_archive(video, sc, row["duration_seconds"])
         except Exception as e:
-            print(f"   strip failed: {e}")
+            print(f"   archive failed: {e}")
             return "failed", None
+    source = video or frames.archive_source(sc)
 
     # 2. the transcript with timestamps
-    if row["segments"] is None and not row["low_content"] and video is not None:
+    if row["segments"] is None and not row["low_content"]:
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                wav = transcribe.to_wav(video, Path(tmp) / f"{sc}.wav")
+                wav = transcribe.to_wav(source, Path(tmp) / f"{sc}.wav")
                 segs = transcribe.segments(wav) if wav else []
             conn.execute("UPDATE posts SET segments = ? WHERE id = ?",
                          (json.dumps(segs, ensure_ascii=False), pid))
@@ -1701,10 +1791,10 @@ def prepare_frames(conn, row, model: str | None, force: bool):
             print(f"   transcript failed: {e}")
 
     if row["content_type"] not in frames.PUBLISHED_TYPES:
-        return "strip-only", None
+        return "no-dishes", None
     items = db.latest_items(conn, pid)
     if not items:
-        return "strip-only", None
+        return "no-dishes", None
     if not force:
         st = db.frame_state(conn, pid)
         if st["has_post_frames"] and not st["missing_items"]:
@@ -1729,12 +1819,12 @@ def prepare_frames(conn, row, model: str | None, force: bool):
     names = list(by_name)          # dicts preserve insertion order
     dishes = [{"name": n, "quote": quotes.get(n, "")} for n in names]
     try:
-        shots = frames.model_frames(video, times, sc)
+        shots = frames.model_frames(source, times)
     except Exception as e:
         print(f"   frames failed: {e}")
         return "failed", None
     return None, {"args": (row["caption"], segs, dishes, shots),
-                  "names": names, "by_name": by_name, "times": times}
+                  "names": names, "by_name": by_name, "times": times, "source": source}
 
 
 def store_frames(conn, row, ctx, raw_reply, model: str | None) -> str:
@@ -1742,11 +1832,17 @@ def store_frames(conn, row, ctx, raw_reply, model: str | None) -> str:
     sc, pid = row["shortcode"], row["id"]
     names, by_name, times = ctx["names"], ctx["by_name"], ctx["times"]
     out = frames.normalize(raw_reply, names, times)
+    # every second this reel stores, cut in one decode of the video (or the
+    # archive)
+    keep = [p["t"] for p in out["picks"] if p["shown"] and p["confidence"] >= frames.STORE_MIN]
+    keep += [out[k]["t"] for k in ("hero", "venue")
+             if out[k]["t"] is not None and out[k]["confidence"] >= frames.STORE_MIN]
+    cut = frames.cut_seconds(ctx.get("source"), keep) if keep else {}
     rows, kept = [], 0
     for p in out["picks"]:
         path = None
         if p["shown"] and p["confidence"] >= frames.STORE_MIN:
-            path = frames.store_frame(sc, p["t"], frames.slug(p["dish"]))
+            path = frames.store_frame(sc, p["t"], frames.slug(p["dish"]), cut)
             kept += 1 if path else 0
         # one row per item, so every item of the latest extraction has an
         # answer and frame_state can ever report the post finished
@@ -1757,7 +1853,7 @@ def store_frames(conn, row, ctx, raw_reply, model: str | None) -> str:
     for key in ("hero", "venue"):
         f = out[key]
         if f["t"] is not None and f["confidence"] >= frames.STORE_MIN:
-            frames.store_frame(sc, f["t"], key)
+            frames.store_frame(sc, f["t"], key, cut)
     db.save_dish_frames(conn, pid, rows, out["hero"], out["venue"],
                         frames.model_id(model), now_iso())
     print(f"   {kept}/{len(names)} dishes framed")
@@ -1765,84 +1861,174 @@ def store_frames(conn, row, ctx, raw_reply, model: str | None) -> str:
 
 
 FRAMES_BATCH_CHUNK = int(os.environ.get("FRAMES_BATCH_CHUNK", "150"))
+# Chunks waiting on the Batch API at once. Each holds its requests' frames
+# in memory until it is sent (~100 MB at 1 fps) and costs the API nothing to
+# wait on.
+FRAMES_INFLIGHT = int(os.environ.get("FRAMES_INFLIGHT", "4"))
+# Reels prepared at once (whisper, ffmpeg). One at a time the backfill
+# managed ~5 reels a minute on a machine running at 60%: the oldest reels
+# all need whisper, ~11 s each beside `ingest run`.
+FRAMES_PREP_WORKERS = int(os.environ.get("FRAMES_PREP_WORKERS", "3"))
+
+
+def ordered_map(items, fn, workers):
+    """(item, fn(item) or the exception it raised) for each item, in order,
+    with fn running on `workers` threads. At most twice the workers run
+    ahead of what has been consumed, so results never pile up while the
+    consumer is waiting on something else (a full set of batches in
+    flight)."""
+    items = iter(items)
+    with ThreadPoolExecutor(workers) as pool:
+        window = collections.deque((x, pool.submit(fn, x))
+                                   for x in itertools.islice(items, 2 * workers))
+        while window:
+            x, fut = window.popleft()
+            nxt = next(items, None)
+            if nxt is not None:
+                window.append((nxt, pool.submit(fn, nxt)))
+            try:
+                yield x, fut.result()
+            except Exception as e:      # one bad item must not end the run
+                yield x, e
+
+
+def prepared_frames(todo, model, force, archive):
+    """(row, outcome, ctx) for each reel, in order, each prepared by
+    prepare_frames on a worker thread with its own database connection
+    (SQLite connections stay on their thread; WAL lets them share the
+    file)."""
+    local = threading.local()
+
+    def work(row):
+        if not hasattr(local, "conn"):
+            local.conn = db.connect()
+        return prepare_frames(local.conn, row, model, force, archive)
+
+    for row, got in ordered_map(todo, work, FRAMES_PREP_WORKERS):
+        if isinstance(got, Exception):
+            print(f"   {row['shortcode']}: prepare failed: {got}")
+            got = ("failed", None)
+        yield row, got[0], got[1]
 
 
 def cmd_frames(conn, limit: int | None, post_id: int | None, force: bool,
                model: str | None, everything: bool = False,
-               published: str | None = None) -> None:
-    """Strip, transcribe and frame every reel that still needs it.
+               published: str | None = None, archive: bool = False,
+               effort: str | None = None) -> None:
+    """Transcribe and frame every reel that still needs it (and archive it,
+    with `archive`).
 
-    This is the last pass over the stored videos: after it, `prune --videos`
-    can delete them. Safe to interrupt and rerun -- finished posts are
-    skipped, and a post is only finished once its rows and files all exist.
+    Safe to interrupt and rerun -- finished posts are skipped, and a post is
+    only finished once its rows and files all exist. `prune --videos
+    --archive` builds archives as it deletes, so `archive` here is only for
+    archiving ahead of time.
     """
-    todo = frames_todo(conn, limit, post_id, force, everything, published)
+    todo = frames_todo(conn, limit, post_id, force, everything, published, archive)
     if not todo:
-        print("nothing to do -- every reel with a video already has its "
-              "strip, transcript and frames")
+        print("nothing to do -- every reel in scope already has its transcript "
+              "and frames" + (" and archive" if archive else ""))
         return
     mid = frames.model_id(model)
     scope = ("every reel" if everything else
              f"reels published in {published}" if published else
              "reels with a geocoded place")
-    print(f"{len(todo)} reels to process with {mid} ({scope})")
+    print(f"{len(todo)} reels to process with {mid} at effort {frames.effort_level(effort)} "
+          f"({scope}{', with the archive' if archive else ''})")
     tally = {}
+
+    def count(outcome):
+        tally[outcome] = tally.get(outcome, 0) + 1
+
     # Through the Batch API by default, at half price: no one waits on a
-    # backfill. A chunk of reels is prepared (strip, transcript, frames),
-    # sent, waited on and stored before the next, so memory stays bounded
-    # and an interrupted run loses at most one chunk. FRAMES_BATCH=0 (or a
-    # single --post-id) calls the model one reel at a time, now.
+    # backfill. Reels are prepared (transcript, frames) a chunk at a time;
+    # while a few chunks wait on their batches the next is prepared, and each
+    # is stored as it comes back. FRAMES_BATCH=0 (or a single --post-id)
+    # calls the model one reel at a time, now.
     if os.environ.get("FRAMES_BATCH", "1") != "0" and post_id is None:
-        for start in range(0, len(todo), FRAMES_BATCH_CHUNK):
-            chunk, ready = todo[start:start + FRAMES_BATCH_CHUNK], {}
-            for i, row in enumerate(chunk, start + 1):
+        def chunks():
+            ready = {}
+            for i, (row, outcome, ctx) in enumerate(
+                    prepared_frames(todo, model, force, archive), 1):
                 print(f"[{i}/{len(todo)}] {row['shortcode']}", flush=True)
-                outcome, ctx = prepare_frames(conn, row, model, force)
                 if ctx is None:
-                    tally[outcome] = tally.get(outcome, 0) + 1
-                else:
-                    ready[f"f{row['id']}"] = (row, ctx)
-            if not ready:
-                continue
-            reqs = [{"custom_id": cid, "params": frames.pick_params(*ctx["args"], model)}
+                    count(outcome)
+                    continue
+                # the frames go into the request now; nothing after needs them
+                ctx["params"] = frames.pick_params(*ctx.pop("args"), model,
+                                                   effort=effort, cache_ttl="1h")
+                ready[f"f{row['id']}"] = (row, ctx)
+                if len(ready) >= FRAMES_BATCH_CHUNK:
+                    yield ready
+                    ready = {}
+            if ready:
+                yield ready
+
+        def send(ready):
+            reqs = [{"custom_id": cid, "params": ctx.pop("params")}
                     for cid, (row, ctx) in ready.items()]
-            got = batch.run(reqs, "frames", refs={cid: r["shortcode"] for cid, (r, _) in ready.items()})
+            return batch.run(reqs, "frames",
+                             refs={cid: r["shortcode"] for cid, (r, _) in ready.items()})
+
+        def store(ready, got):
+            if isinstance(got, Exception):
+                # nothing stored, so the next run asks again
+                print(f"   frames batch of {len(ready)} failed: {batch.why(got)}")
+                got = {}
             for cid, (row, ctx) in ready.items():
                 msg, err = got.get(cid, (None, "missing from the batch results"))
                 try:
                     if msg is None:
                         raise RuntimeError(err)
                     raw_reply, _ = frames.finish(msg)
-                    outcome = store_frames(conn, row, ctx, raw_reply, model)
+                    count(store_frames(conn, row, ctx, raw_reply, model))
                 except Exception as e:
                     print(f"   {row['shortcode']}: pick failed: {e}")
-                    outcome = "failed"
-                tally[outcome] = tally.get(outcome, 0) + 1
+                    count("failed")
+
+        batch.overlapped(chunks(), send, store, limit=FRAMES_INFLIGHT)
     else:
         for i, row in enumerate(todo, 1):
             print(f"[{i}/{len(todo)}] {row['shortcode']}", flush=True)
-            outcome = run_frames_for_post(conn, row, model, force)
-            tally[outcome] = tally.get(outcome, 0) + 1
+            count(run_frames_for_post(conn, row, model, force, archive, effort))
     print("\n" + ", ".join(f"{n} {k}" for k, n in sorted(tally.items())))
 
 
-def video_prunable(conn, row) -> bool:
+# A video this young may still be in the hands of `ingest run`'s workers
+# (transcribing, sampling frames for extraction); prune leaves it alone.
+PRUNE_MIN_AGE_H = float(os.environ.get("PRUNE_MIN_AGE_H", "24"))
+# Archives built at once by prune --videos --archive.
+PRUNE_WORKERS = int(os.environ.get("PRUNE_WORKERS", "3"))
+
+
+def video_prunable(conn, row, on_map=None, archive_ok=None) -> bool:
     """True when nothing else is left to take from this reel's video.
 
     Three conditions, all on evidence rather than a flag:
-      1. a transcript with timestamps exists (or the reel has no speech),
-      2. the 1 fps archive strip is complete,
-      3. for a published content type, every current dish/drink item has a
-         dish_frames row and the post has a post_frames row.
+      1. its archive is complete (`archive_ok` overrides the check, for a
+         caller about to build one) -- every second and the audio, so
+         anything later can be re-derived from it,
+      2. for a reel on the map, a transcript with timestamps exists (or the
+         reel has no speech) and every current dish/drink item has a
+         dish_frames row and the post a post_frames row -- its frames were
+         cut from the original,
+      3. off the map, nothing more: if it ever gets there, its timestamps
+         and frames come from the archive.
+    `on_map` is the site index's shortcodes; without it every reel counts
+    as on the map for the transcript, and any reel of a published content
+    type for the frames.
 
     Deliberately strict. Getting this wrong deletes an original that cannot
     be re-fetched -- Instagram will not reliably serve these reels again.
     """
-    if row["segments"] is None and not row["low_content"]:
+    mapped = on_map is None or row["shortcode"] in on_map
+    if mapped and row["segments"] is None and not row["low_content"]:
         return False
-    if not frames.strip_is_complete(row["shortcode"], row["duration_seconds"]):
+    if not (archive_ok if archive_ok is not None
+            else frames.archive_is_complete(row["shortcode"], row["duration_seconds"])):
         return False
     if row["content_type"] not in frames.PUBLISHED_TYPES:
+        return True
+    if on_map is not None and row["shortcode"] not in on_map:
         return True
     if not db.latest_items(conn, row["id"]):
         return True
@@ -1850,16 +2036,20 @@ def video_prunable(conn, row) -> bool:
     return st["has_post_frames"] and not st["missing_items"]
 
 
-def cmd_prune(conn, dry_run: bool, videos: bool = False) -> None:
+def cmd_prune(conn, dry_run: bool, videos: bool = False,
+              published: str | None = None, archive: bool = False) -> None:
     """Reclaim disk. Two modes, and the second one is irreversible.
 
     Default: delete leftover .wav files whose transcript is already stored.
     New runs delete their own, so this is only a catch-up for old ones.
 
-    --videos: delete the .mp4 of every reel that has given up everything it
-    has (see video_prunable). This is the step the frames pass exists to
-    make safe. Back up reels.db and media/strips/ somewhere OFF this machine
-    first: together they are the archive, and the videos cannot be re-fetched.
+    --videos: delete the video of every reel that has given up everything it
+    has (see video_prunable). Each one is deleted only after its archive is
+    read back and found whole. With --archive, a reel that is ready but for
+    its archive gets one first -- reel by reel, so the disk frees as it
+    goes instead of needing room for every archive up front. Back up
+    reels.db, media/archive/ and media/frames/ OFF this machine: once the
+    videos are gone, together they are the only copy.
     """
     if not videos:
         wavs = sorted(fetch.MEDIA_DIR.glob("*.wav"))
@@ -1877,31 +2067,93 @@ def cmd_prune(conn, dry_run: bool, videos: bool = False) -> None:
         print(f"freed {total / 1e9:.2f} GB")
         return
 
+    on_map = published_shortcodes(published) if published else None
+    queued = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'extract_queue'")}
+    queued = ({r[0] for r in conn.execute("SELECT post_id FROM extract_queue")}
+              if queued else set())
     rows = conn.execute(
         """SELECT p.id, p.shortcode, p.duration_seconds, p.low_content, p.segments,
                   (SELECT e.content_type FROM extractions e
                     WHERE e.post_id = p.id ORDER BY e.id DESC LIMIT 1) AS content_type
              FROM posts p WHERE p.status = 'ok' ORDER BY p.id""").fetchall()
-    todo, held = [], 0
+    cutoff = time.time() - PRUNE_MIN_AGE_H * 3600
+    videos_on_disk = fetch.video_files()
+    ready, held = [], {}
+
+    def hold(why):
+        held[why] = held.get(why, 0) + 1
+
     for r in rows:
-        v = fetch.video_path(r["shortcode"])
-        if v is None or v.suffix == ".wav":
+        v = videos_on_disk.get(r["shortcode"])
+        try:
+            mtime = v.stat().st_mtime if v is not None else None
+        except FileNotFoundError:        # gone since the listing (a shrink renaming over it)
+            mtime = None
+        if mtime is None:
             continue
-        if video_prunable(conn, r):
-            todo.append(v)
+        if r["content_type"] is None or r["id"] in queued:
+            hold("extraction not finished")
+        elif mtime > cutoff:
+            hold(f"fetched in the last {PRUNE_MIN_AGE_H:g} h")
+        elif (r["segments"] is None and not r["low_content"]
+              and (on_map is None or r["shortcode"] in on_map)):
+            hold("on the map, no transcript with timestamps yet")
+        elif not video_prunable(conn, r, on_map, archive_ok=True):
+            hold("on the map, frames not done")
+        elif not (archive or frames.archive_is_complete(r["shortcode"], r["duration_seconds"])):
+            hold("no archive (add --archive)")
         else:
-            held += 1
-    total = sum(v.stat().st_size for v in todo)
-    print(f"{len(todo)} videos have given up everything ({total / 1e9:.1f} GB)")
-    print(f"{held} kept -- still missing a transcript, a complete strip, or frames")
+            ready.append((r, v))
+    total = sum(v.stat().st_size for _, v in ready)
+    print(f"{len(ready)} videos can go ({total / 1e9:.1f} GB)"
+          + (f" -- scope: on the map = {published}" if published else ""))
+    for why, n in sorted(held.items(), key=lambda x: -x[1]):
+        print(f"  {n} kept: {why}")
     if dry_run:
-        print("\ndry run -- nothing deleted. Back up reels.db and media/strips/ "
-              "off this machine, then rerun without --dry-run.")
+        print("\ndry run -- nothing deleted or archived. Back up reels.db, media/archive/ "
+              "and media/frames/ off this machine, then rerun without --dry-run.")
         return
-    for v in todo:
-        v.unlink(missing_ok=True)
-    print(f"freed {total / 1e9:.1f} GB -- the strips in "
-          f"{frames.STRIP_DIR} are now the only copy")
+
+    freed = written = gone = 0
+    failed = []
+
+    def archived(item):
+        """Build (if asked) and read back one reel's archive, on a worker
+        thread. Raises unless the archive verifies."""
+        r, v = item
+        sc, dur = r["shortcode"], r["duration_seconds"]
+        if not frames.archive_is_complete(sc, dur):
+            frames.build_archive(v, sc, dur)
+        # the last word before deleting: read the archive back
+        if not frames.archive_is_complete(sc, dur, verify=True):
+            raise RuntimeError("archive did not verify")
+        return True
+
+    # Archives are built on PRUNE_WORKERS threads (~1 s a reel each, ~9 h
+    # for 30k on one); each video is deleted here, in order, only after its
+    # own archive has read back whole.
+    for i, ((r, v), got) in enumerate(ordered_map(ready, archived, PRUNE_WORKERS), 1):
+        sc = r["shortcode"]
+        if isinstance(got, Exception):
+            failed.append(sc)
+            print(f"   {sc}: kept -- {str(got)[:160]}")
+            continue
+        try:
+            size = v.stat().st_size
+            v.unlink()
+        except FileNotFoundError:
+            continue
+        freed += size
+        written += frames.archive_path(sc).stat().st_size
+        gone += 1
+        if i % 100 == 0 or i == len(ready):
+            print(f"  [{i}/{len(ready)}] {gone} deleted, {freed / 1e9:.1f} GB freed, "
+                  f"{written / 1e9:.1f} GB of archive", flush=True)
+    print(f"deleted {gone} videos: freed {freed / 1e9:.1f} GB, net "
+          f"{(freed - written) / 1e9:.1f} GB after the archives"
+          + (f"; {len(failed)} kept because their archive failed" if failed else "")
+          + f". {frames.ARCHIVE_DIR}/ is now the only copy of those reels.")
 
 
 SHEET_CSS = """
@@ -1985,12 +2237,14 @@ def cmd_frames_sheet(conn, specs: list[str], out: str) -> None:
         sc = post["shortcode"]
         html.append(f"<h2>{sc} -- @{post['reviewer_handle'] or '?'}</h2>")
         html.append(f'<p class="meta">{post["duration_seconds"] or 0:.0f}s. '
-                    'Full 1 fps strip below; the models only saw every other '
-                    'second or wider.</p>')
-        strip = sorted(frames.strip_dir_for(sc).glob("*.jpg"))
+                    'Every second of the reel below, so a better frame that '
+                    'every model missed is visible too.</p>')
+        source = fetch.video_path(sc) or frames.archive_source(sc)
+        seconds = frames._seconds(source, "1", 6, "scale=-2:96") if source else {}
         html.append('<div class="strip">' + "".join(
-            f"<figure>{img(f, 96)}<figcaption>{int(f.stem)}s</figcaption></figure>"
-            for f in strip) + "</div>")
+            f'<figure><img src="data:image/jpeg;base64,{base64.standard_b64encode(b).decode()}">'
+            f"<figcaption>{t}s</figcaption></figure>"
+            for t, b in sorted(seconds.items())) + "</div>")
 
         html.append("<table><tr><th>Dish</th>"
                     + "".join(f"<th>{r['model']}</th>" for r in runs) + "</tr>")
@@ -2160,6 +2414,11 @@ def main() -> None:
                         "lapsed credits, truncated response)")
     p.add_argument("--missing", action="store_true",
                    help="only posts that have no extraction at all")
+    p.add_argument("--off-map", metavar="PLACES_JSON",
+                   help="only posts the site's built index does not show -- "
+                        "recategorize them with the current model")
+    p.add_argument("--batch", action="store_true",
+                   help="through the Batch API, at half price (results within the hour)")
 
     sub.add_parser("status", help="counts by status, low_content, extraction coverage")
 
@@ -2189,14 +2448,22 @@ def main() -> None:
                    help="probe every video, not just ones newer than the last sweep")
 
     p = sub.add_parser("frames",
-                       help="strip, transcribe with timestamps, and pick a "
-                            "frame per dish -- the last pass over the videos")
+                       help="transcribe with timestamps and pick a frame per "
+                            "dish; with --archive, also the archive that lets "
+                            "prune --videos delete the video")
     p.add_argument("--limit", type=int, help="only do the first N")
     p.add_argument("--post-id", type=int, help="just this post")
     p.add_argument("--force", action="store_true",
                    help="redo posts that already have frames")
     p.add_argument("--model",
-                   help="override FRAMES_MODEL for this run, e.g. claude-opus-5")
+                   help="override FRAMES_MODEL for this run, e.g. claude-opus-5-5")
+    p.add_argument("--effort", choices=("low", "medium", "high", "xhigh", "max"),
+                   help="override FRAMES_EFFORT for this run")
+    p.add_argument("--archive", action="store_true",
+                   help="also write the archive (every second as HEVC, plus "
+                        "the audio; ~29%% of the video). prune --videos "
+                        "--archive builds them as it deletes, so this is only "
+                        "for archiving ahead of time")
     p.add_argument("--published", metavar="PLACES_JSON",
                    help="the site's built index -- do exactly the reels it "
                         "publishes. More inclusive than the local geocoded "
@@ -2228,8 +2495,17 @@ def main() -> None:
     p.add_argument("--dry-run", action="store_true",
                    help="report what would be freed without deleting anything")
     p.add_argument("--videos", action="store_true",
-                   help="delete the .mp4s themselves. IRREVERSIBLE -- back up "
-                        "reels.db and media/strips/ off this machine first")
+                   help="delete the videos themselves, each once its archive "
+                        "reads back whole. IRREVERSIBLE -- back up reels.db, "
+                        "media/archive/ and media/frames/ off this machine")
+    p.add_argument("--archive", action="store_true",
+                   help="with --videos: build the archive for any reel that is "
+                        "otherwise ready, then delete its video -- one reel at "
+                        "a time, so space frees as it goes")
+    p.add_argument("--published", metavar="PLACES_JSON",
+                   help="with --videos: the site's built index. Only reels on "
+                        "it must have their dish frames before the video goes; "
+                        "a reel off the map can be framed from its archive later")
 
     sub.add_parser("export",
                    help="TSV for the validation tracker's T1_Extraction tab "
@@ -2393,7 +2669,8 @@ def main() -> None:
         elif args.cmd == "usage":
             print(usage.summary(args.days))
         elif args.cmd == "reextract":
-            cmd_reextract(conn, args.post_id, args.failed, args.missing)
+            cmd_reextract(conn, args.post_id, args.failed, args.missing,
+                          args.off_map, args.batch)
         elif args.cmd == "status":
             cmd_status(conn)
         elif args.cmd == "geocode":
@@ -2404,11 +2681,11 @@ def main() -> None:
             cmd_shrink(conn, args.limit, args.dry_run, args.all)
         elif args.cmd == "frames":
             cmd_frames(conn, args.limit, args.post_id, args.force, args.model,
-                       args.all, args.published)
+                       args.all, args.published, args.archive, args.effort)
         elif args.cmd == "frames-sheet":
             cmd_frames_sheet(conn, args.specs, args.out)
         elif args.cmd == "prune":
-            cmd_prune(conn, args.dry_run, args.videos)
+            cmd_prune(conn, args.dry_run, args.videos, args.published, args.archive)
         elif args.cmd == "prune-urls":
             prune_urls(conn, args.file, args.keep, args.dry_run)
         elif args.cmd == "export":
