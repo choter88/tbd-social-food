@@ -12,17 +12,19 @@ Italy; "Cambridge" and "Vancouver" are in England and British Columbia), so:
 
 Only places whose location text names a state or country, or whose city
 name the corpus agrees on (geocode.region_hints: "San Jose" is California in
-every text that says), can be affected; the fixed code asks the same bare
-anchor as before for the rest, so only those are looked at. For each distinct (city, state or country) the script
-asks ArcGIS for the anchor the fixed code would use, and the bare one the old
-code used (one anonymous call each, --sleep apart, nothing else):
+every text that says), can be affected; for the rest the fixed code asks the
+same bare anchor as before. For each distinct city and region the script asks
+ArcGIS for the anchor the fixed code uses and the bare one the old code used
+(one anonymous call each, --sleep apart, nothing else). Where the two are
+within RADIUS_KM of each other the check never changed and the row is left
+alone. Where they are not:
 
   a resolved row whose pin is more than RADIUS_KM from the fixed anchor is a
-  wrong-country row: it is reset to unresolved. Its pin, address, matched
+  wrong-country row. It is reset to unresolved: its pin, address, matched
   name, score, flag and query are cleared, and so are tel, web and the
   contact lookup, which were made for the wrong business.
-  an unresolved row whose fixed anchor is more than RADIUS_KM from the bare
-  one was refused against the wrong anchor: its resolved_at is cleared.
+  an unresolved row was refused against the wrong anchor: its resolved_at is
+  cleared.
 
 Either way `ingest geocode` picks the row up again on its next run and
 resolves it with the fixed code. This script geocodes nothing itself.
@@ -87,16 +89,16 @@ def plan(conn, sleep: float, cities=None, skip=()):
 
     for r, city, text, hint in todo:
         fixed = anchor(city, text, hint)
-        if not fixed:
+        bare = fixed and anchor(city, None)
+        # only where the fix moves the anchor: elsewhere the old check was the new one
+        if not (fixed and bare) or geocode.km(fixed[0], fixed[1], bare[0], bare[1]) <= geocode.RADIUS_KM:
             continue
         if r["lat"] is not None:
             d = geocode.km(fixed[0], fixed[1], r["lat"], r["lon"])
             if d > geocode.RADIUS_KM:
                 out.append(("wrong-country", r, text, d))
         else:
-            bare = anchor(city, None)
-            if bare and geocode.km(fixed[0], fixed[1], bare[0], bare[1]) > geocode.RADIUS_KM:
-                out.append(("refused", r, text, geocode.km(fixed[0], fixed[1], bare[0], bare[1])))
+            out.append(("refused", r, text, geocode.km(fixed[0], fixed[1], bare[0], bare[1])))
     return out
 
 
