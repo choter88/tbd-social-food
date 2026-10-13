@@ -36,6 +36,19 @@ if [ ! -f "$SITE/supabase/.frames-uploaded.json" ]; then
   echo "site: photos ($MODE): no first upload yet (the site repo's docs/superpowers/plans/2026-10-13-dish-photos-web.md, Task 4: run it by hand) -- skipped"
   exit 0
 fi
+# Run the site's uploader only if it is the manifest-aware one. Before the
+# site's photo work is on its main, upload_frames.py there is a stamp-based
+# uploader that ignores --prune and sends every src/frames/*.jpg, held takes
+# included, to a public bucket. The new one answers --selftest (no network,
+# exit 0 and the line below); the old one does not. The key stays out of that
+# call: a script that has not shown it is the right one never gets it.
+CHECK=$(cd "$SITE" && env -u SUPABASE_SERVICE_KEY -u SUPABASE_URL python3 supabase/upload_frames.py --selftest 2>&1)
+CRC=$?
+case "$CRC:$CHECK" in
+  0:*"upload_frames self-check OK"*) ;;
+  *) echo "site: photos ($MODE): the site's supabase/upload_frames.py did not pass --selftest (last line: ${CHECK##*$'\n'}); an older one would upload held photos too -- skipped"
+     exit 0 ;;
+esac
 LOG="$SITE.photos.log"
 # The uploader's own limit is 60 s per request, so a network that stalls (the
 # load hung 14 and 18 hours on 2026-10-01/02) would hold the publish lock for

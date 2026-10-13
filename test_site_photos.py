@@ -10,8 +10,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 KEY = "SECRET-SERVICE-KEY-123"
 CFG = ["SUPABASE_URL=https://x.supabase.co", f"SUPABASE_SERVICE_KEY={KEY}"]
-# stands in for the site repo's supabase/upload_frames.py: records how it was called
+# stands in for the site repo's supabase/upload_frames.py: records how it was called.
+# STUB_SELFTEST picks what --selftest does: ok (the manifest-aware uploader), noline (exits 0
+# without the line), badexit (the line, then exit 1), old (the stamp-based uploader that
+# ignores every flag, and uploads when it has the key)
 STUB = '''import os, sys, time
+mode = os.environ.get("STUB_SELFTEST", "ok")
+if "--selftest" in sys.argv and mode != "old":
+    print("nothing to check" if mode == "noline" else "upload_frames self-check OK")
+    sys.exit(1 if mode == "badexit" else 0)
+if mode == "old" and not (os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_SERVICE_KEY")):
+    print("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set", file=sys.stderr)
+    sys.exit(2)
 open(os.environ["MARK"], "w").write(" ".join(sys.argv[1:]) + "|" + os.environ.get("SUPABASE_URL", "")
                                     + "|" + ("key" if os.environ.get("SUPABASE_SERVICE_KEY") else ""))
 if os.environ.get("STUB_HANG"):
@@ -64,6 +74,21 @@ def test_the_first_upload_is_not_the_nightlys_job() -> None:
             assert p.returncode == 0 and mark is None and "no first upload yet" in p.stdout, (mode, p.stdout, mark)
 
 
+def test_a_site_checkout_with_the_old_uploader_is_not_run() -> None:
+    # the stamp-based upload_frames.py ignores --prune and sends every src/frames/*.jpg, held
+    # takes included, to a public bucket: only an uploader that passes its own --selftest runs
+    with tempfile.TemporaryDirectory() as tmp:
+        for mode in ("up", "prune"):
+            for stub in ("old", "noline", "badexit"):
+                # the key is in this process's environment too: the check must not pass it on
+                p, mark = run(tmp, CFG, mode, STUB_SELFTEST=stub, SUPABASE_URL="https://x.supabase.co",
+                              SUPABASE_SERVICE_KEY=KEY)
+                assert p.returncode == 0 and mark is None, (mode, stub, p.stdout, mark)
+                assert f"site: photos ({mode}):" in p.stdout and "--selftest" in p.stdout \
+                    and "skipped" in p.stdout, (mode, stub, p.stdout)
+                assert KEY not in p.stdout + p.stderr, "the key is never printed"
+
+
 def test_a_failed_upload_does_not_fail_the_publish() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p, _ = run(tmp, CFG, "up", STUB_EXIT="1")
@@ -86,10 +111,12 @@ def test_a_stalled_upload_is_stopped_and_does_not_fail_the_publish() -> None:
 
 def test_an_uploader_that_cannot_start_is_not_reported_as_done() -> None:
     with tempfile.TemporaryDirectory() as tmp:
-        bare = Path(tmp) / "bin"            # a PATH with the script's own tools and no python3
-        bare.mkdir()
-        for tool in ("dirname", "tail"):
+        bare = Path(tmp) / "bin"            # a PATH with the script's own tools, and a python3 that
+        bare.mkdir()                        # passes --selftest and is gone by the time it is run for real
+        for tool in ("dirname", "tail", "env"):
             (bare / tool).symlink_to(f"/usr/bin/{tool}")
+        (bare / "python3").write_text('#!/bin/bash\necho "upload_frames self-check OK"; /bin/rm "$0"\n')
+        (bare / "python3").chmod(0o755)
         p, mark = run(tmp, CFG, "up", PATH=str(bare))
         assert p.returncode == 0 and mark is None and "did not finish" in p.stdout, (p.stdout, mark)
 
