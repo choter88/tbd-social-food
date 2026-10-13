@@ -1,6 +1,7 @@
 """site-photos.sh: the nightly dish-photo upload, which never fails the publish.
 Run with: python test_site_photos.py"""
 import os
+import re
 import subprocess
 import tempfile
 import time
@@ -91,6 +92,46 @@ def test_an_uploader_that_cannot_start_is_not_reported_as_done() -> None:
             (bare / tool).symlink_to(f"/usr/bin/{tool}")
         p, mark = run(tmp, CFG, "up", PATH=str(bare))
         assert p.returncode == 0 and mark is None and "did not finish" in p.stdout, (p.stdout, mark)
+
+
+def _publish_calls() -> tuple:
+    """site-publish.sh as (code lines, {mode: index of its site-photos.sh call}, the if
+    conditions open at that call). Comments are skipped; a one-line if...fi opens nothing."""
+    lines = (HERE / "site-publish.sh").read_text().splitlines()
+    found, stack = {}, []
+    for i, line in enumerate(lines):
+        s = line.strip()
+        if s.startswith("#"):
+            continue
+        for mode in ("up", "prune"):
+            if re.search(rf"\./site-photos\.sh {mode}\b", s):
+                assert mode not in found, f"two {mode} calls"
+                found[mode] = (i, stack + ([s] if s.startswith("if ") else []))
+        if s.startswith("if ") and not s.endswith("; fi"):
+            stack.append(s)
+        elif s == "fi":
+            stack.pop()
+    assert not stack, "unbalanced if/fi"
+    return lines, found
+
+
+def test_the_photos_run_every_night_not_only_with_the_frames_pass() -> None:
+    # RUN_FRAMES is the switch for a paid model pass. With it off the build still
+    # publishes img (export-json, the load), so photos keep being served: the upload
+    # and above all the takedown of a creator who left must not depend on it.
+    _, found = _publish_calls()
+    assert set(found) == {"up", "prune"}, found
+    for mode, (_, conds) in found.items():
+        assert not any("RUN_FRAMES" in c for c in conds), (mode, conds)
+
+
+def test_the_photos_go_up_before_the_load_and_come_down_after_it() -> None:
+    lines, found = _publish_calls()
+    up, prune = found["up"][0], found["prune"][0]
+    load = next(i for i, ln in enumerate(lines) if "exec python3 supabase/refresh_db.py" in ln)
+    add = max(i for i, ln in enumerate(lines) if ln.strip() == 'git -C "$SITE" add -A')
+    assert up < load < prune < add, (up, load, prune, add)
+    assert lines[up + 1].strip() == "", "a blank line after the up call, so it does not read as part of step 6's comment"
 
 
 def test_an_unknown_mode_is_harmless() -> None:
