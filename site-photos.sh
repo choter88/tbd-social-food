@@ -20,23 +20,29 @@
 #   SITE=/path/to/the/site/checkout ./site-photos.sh up|prune
 set -uo pipefail
 cd "$(dirname "$0")" || exit 0
+
+# Everything lives in main() and the last line calls it: bash reads a script by
+# byte offset as it runs, and this one runs for up to PHOTOS_TIMEOUT, so a git
+# pull of the live checkout meanwhile would otherwise derail the running copy.
+# See publish.sh.
+main() {
 SITE="${SITE:?SITE is the site checkout}"
 MODE="${1:-}"
 case "$MODE" in
   up) FLAG="" ;;
   prune) FLAG="--prune" ;;
-  *) echo "usage: SITE=<site checkout> $0 up|prune" >&2; exit 0 ;;
+  *) echo "usage: SITE=<site checkout> $0 up|prune" >&2; return 0 ;;
 esac
 ENV_FILE="${ENV_FILE:-.env}"
 val() { .venv/bin/python -c "import sys; from dotenv import dotenv_values as d; print(d(sys.argv[1]).get(sys.argv[2]) or '')" "$ENV_FILE" "$1"; }
 SB=$(val SUPABASE_URL); SK=$(val SUPABASE_SERVICE_KEY)
 if [ -z "$SB" ] || [ -z "$SK" ]; then
   echo "site: photos ($MODE): no SUPABASE_URL and SUPABASE_SERVICE_KEY in $ENV_FILE -- skipped"
-  exit 0
+  return 0
 fi
 if [ ! -f "$SITE/supabase/.frames-uploaded.json" ]; then
   echo "site: photos ($MODE): no first upload yet (FRAMES_RUNBOOK.md, section 5: run it by hand) -- skipped"
-  exit 0
+  return 0
 fi
 # Run the site's uploader only if it is the manifest-aware one. Before the
 # site's photo work is on its main, upload_frames.py there is a stamp-based
@@ -49,7 +55,7 @@ CRC=$?
 case "$CRC:$CHECK" in
   0:*"upload_frames self-check OK"*) ;;
   *) echo "site: photos ($MODE): the site's supabase/upload_frames.py did not pass --selftest (last line: ${CHECK##*$'\n'}); an older one would upload held photos too -- skipped"
-     exit 0 ;;
+     return 0 ;;
 esac
 LOG="$SITE.photos.log"
 # The uploader's own limit is 60 s per request, so a network that stalls (the
@@ -70,4 +76,11 @@ else
   echo "site: photos ($MODE): did not finish (the publish goes ahead; a missing photo hides itself). Last lines ($LOG):"
   tail -3 "$LOG"
 fi
-exit 0
+return 0
+}
+
+main "$@"; exit $?
+
+# `; exit` on the line above keeps a copy of this script that is running
+# while the file is edited from reading on into the new text once main
+# returns (see publish.sh). Notes go below it, never above.

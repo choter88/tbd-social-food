@@ -32,7 +32,7 @@ sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 '''
 
 
-def run(tmp: str, env_lines: list, mode: str = "up", manifest: bool = True, **extra):
+def run(tmp: str, env_lines: list, mode: str = "up", manifest: bool = True, script=None, during=None, **extra):
     site = Path(tmp) / "site"
     (site / "supabase").mkdir(parents=True, exist_ok=True)
     (site / "supabase" / "upload_frames.py").write_text(STUB)
@@ -42,7 +42,18 @@ def run(tmp: str, env_lines: list, mode: str = "up", manifest: bool = True, **ex
     envf.write_text("\n".join(env_lines) + "\n")
     mark = Path(tmp) / "mark"
     env = dict(os.environ, SITE=str(site), ENV_FILE=str(envf), MARK=str(mark), **extra)
-    p = subprocess.run([str(HERE / "site-photos.sh"), mode], env=env, capture_output=True, text=True, timeout=60)
+    cmd = [str(script or HERE / "site-photos.sh"), mode]
+    if during is None:
+        p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=60)
+    else:       # `during` runs once the stub is up (STUB_HANG), while the script is still going
+        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        for _ in range(100):
+            if Path(str(mark) + ".pid").exists():
+                break
+            time.sleep(0.1)
+        during()
+        out, err = proc.communicate(timeout=60)
+        p = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     return p, (mark.read_text() if mark.exists() else None)
 
 
@@ -172,6 +183,27 @@ def test_the_photos_go_up_before_the_load_and_come_down_after_it() -> None:
     add = max(i for i, ln in enumerate(lines) if ln.strip() == 'git -C "$SITE" add -A')
     assert up < load < prune < add, (up, load, prune, add)
     assert lines[up + 1].strip() == "", "a blank line after the up call, so it does not read as part of step 6's comment"
+
+
+def test_editing_the_script_while_it_runs_does_not_derail_it() -> None:
+    # bash reads a script by byte offset as it goes and the uploader runs for up to PHOTOS_TIMEOUT:
+    # a git pull of the live checkout in that time must not change what the running copy does,
+    # which is why publish.sh and site-publish.sh keep everything in main()
+    with tempfile.TemporaryDirectory() as tmp:
+        app = Path(tmp) / "app"
+        app.mkdir()
+        script = app / "site-photos.sh"
+        script.write_text((HERE / "site-photos.sh").read_text())
+        script.chmod(0o755)
+        (app / ".venv").symlink_to(HERE / ".venv")
+
+        def edit() -> None:         # in place, as an editor does: the same file, longer, near the top
+            text = script.read_text()
+            with open(script, "r+") as f:
+                f.write(text.replace("\n", "\n# " + "padding " * 30 + "\n", 1))
+        p, _ = run(tmp, CFG, "up", script=script, during=edit, STUB_HANG="2", PHOTOS_TIMEOUT="30")
+        assert p.returncode == 0 and p.stderr == "", (p.returncode, p.stdout, p.stderr)
+        assert p.stdout == "site: photos (up): uploaded 3, deleted 1; public prefix x\n", (p.stdout, p.stderr)
 
 
 def test_an_unknown_mode_is_harmless() -> None:
