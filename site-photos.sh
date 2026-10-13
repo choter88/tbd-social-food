@@ -2,10 +2,11 @@
 # The dish photos tonight's build points at, into the public `dish` bucket, by
 # the site repo's supabase/upload_frames.py. site-publish.sh runs this twice:
 #
-#   up     before the Supabase load: what is new goes up first, so the rows
-#          the load writes never point at a photo that is not there yet
+#   up     before the Supabase load: what is new goes up first, so no published
+#          row the load writes points at a photo that is not there yet
 #   prune  after the load: what nothing publishes any more (a takedown, a held
-#          take, a pick under FRAME_MIN) comes down once no row points at it
+#          take, a pick under FRAME_MIN) comes down once no published row
+#          points at it
 #
 # Never fails the publish: a photo that is not there hides its own thumbnail.
 # Nor holds it up: the uploader is stopped after PHOTOS_TIMEOUT seconds (900),

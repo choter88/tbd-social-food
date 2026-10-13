@@ -159,8 +159,8 @@ fi
 
 # The dish photos this build points at (site-photos.sh), gated with the frames
 # pass like the src/frames sync above. New ones go up BEFORE the Supabase load
-# below, so the rows it writes never point at a photo that is not there yet;
-# the ones nothing publishes any more come down AFTER it, once no row does.
+# below, so no published row it writes points at a photo that is not there yet;
+# the ones nothing publishes any more come down AFTER it, once no published row does.
 if [ "${RUN_FRAMES:-0}" = "1" ]; then SITE="$SITE" ./site-photos.sh up; fi
 # 6. Load the cards into Supabase first. Since 2026-09-25 a build with
 # backend config does not ship card text (quotes, dishes, prices): the page

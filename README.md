@@ -761,10 +761,10 @@ pushes it to GitHub's `main`:
    as Replit serves it (`ingest site-selftest`); nothing goes further unless
    it passes.
 5. With `RUN_FRAMES=1`, uploads the dish photos the build points at that are
-   new (`site-photos.sh up`), so no row the load writes points at a photo that
-   is not in the bucket yet. Needs `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` in
-   `.env` and the first upload done by hand (FRAMES_RUNBOOK.md, section 5);
-   without either it says so and moves on.
+   new (`site-photos.sh up`), so no published row the load writes points at a
+   photo that is not in the bucket yet. Needs `SUPABASE_URL` and
+   `SUPABASE_SERVICE_KEY` in `.env` and the first upload done by hand
+   (FRAMES_RUNBOOK.md, section 5); without either it says so and moves on.
 6. Loads the card text into Supabase. Since 2026-09-25 the live page does
    not ship quotes, dishes and prices; it asks Postgres per place
    (`place_get`), so a pushed place that is not loaded would appear without
@@ -775,7 +775,7 @@ pushes it to GitHub's `main`:
    Connect -> Session pooler URI) and `brew install libpq`. **No load, no
    push.**
 7. With `RUN_FRAMES=1`, takes down the photos nothing publishes any more
-   (`site-photos.sh prune`), now that no row points at them.
+   (`site-photos.sh prune`), now that no published row points at them.
 8. Commits and pushes. Any failure leaves GitHub as it was and says why in
    `scheduled.log`; the build's output is in `../nomnom-publish.build.log`,
    the load's in `../nomnom-publish.seed.log`.
