@@ -156,6 +156,12 @@ echo "site: $VERDICT"
 if [ -z "$(git -C "$SITE" status --porcelain)" ]; then
   echo "site: nothing new to publish"; return 0
 fi
+
+# The dish photos this build points at (site-photos.sh), gated with the frames
+# pass like the src/frames sync above. New ones go up BEFORE the Supabase load
+# below, so the rows it writes never point at a photo that is not there yet;
+# the ones nothing publishes any more come down AFTER it, once no row does.
+if [ "${RUN_FRAMES:-0}" = "1" ]; then SITE="$SITE" ./site-photos.sh up; fi
 # 6. Load the cards into Supabase first. Since 2026-09-25 a build with
 # backend config does not ship card text (quotes, dishes, prices): the page
 # asks Postgres per place (place_get). A pushed index whose places are not
@@ -208,6 +214,8 @@ if grep -q "supabase\.co" "$SITE/site/app.js"; then
   fi
   echo "site: Supabase loaded ($(grep -oE '[0-9]+ places, [0-9]+ clips' "$SITE.seed.log" | head -1); $(grep -oE '[0-9]+ places loaded into place_cards' "$SITE.seed.log" | sed 's/ places loaded into place_cards/ cards/'))"
 fi
+
+if [ "${RUN_FRAMES:-0}" = "1" ]; then SITE="$SITE" ./site-photos.sh prune; fi
 
 git -C "$SITE" add -A
 if ! git -C "$SITE" commit -q -m "data: nightly refresh $(date +%F)

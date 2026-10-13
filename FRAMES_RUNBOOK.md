@@ -105,21 +105,27 @@ the site.
 ## 5. Publish
 
 The ingest side writes the frame path and confidence onto each dish in
-`demo.json` (`frame`, `frame_conf`). **The site side is not on the site
-repo's main yet**: `FRAME_MIN` and the dish `img` field live on its
-`dish-frames` branch (100e97a73). Until that merges, frames are produced and
-synced but not shown.
+`demo.json` (`frame`, `frame_conf`). The site repo's build keeps the picks that
+clear `FRAME_MIN` (`src/export_db.py`, 0.5) as each dish's `img`, never on a held
+place, and the page shows them on the What to order rows. The plan:
+`docs/superpowers/plans/2026-10-13-dish-photos-web.md` in the site repo.
 
-Then, wherever the Supabase service key lives (NOT on a laptop):
+The schema is already applied (`dishes.img`, the public `dish` bucket,
+`place_json` returning `img`). The photos reach the bucket through the site
+repo's `supabase/upload_frames.py`, which uploads exactly the photos the build
+publishes and, with `--prune`, takes down the rest.
 
-```bash
-psql "$SUPABASE_DB_URL" -f supabase/schema.sql     # dishes.img + the `dish` bucket
-psql "$SUPABASE_DB_URL" -f supabase/serve.sql      # place_json returns img
-SUPABASE_URL=... SUPABASE_SERVICE_KEY=... python3 supabase/upload_frames.py
-```
+**First upload, by hand** (about 64,000 photos, 2.2 GB; it needs the service key,
+so run it on the mini, never a laptop): add `SUPABASE_URL` and
+`SUPABASE_SERVICE_KEY` to `.env`, then follow Task 4 of that plan. It creates the
+manifest `supabase/.frames-uploaded.json` in the publish checkout; until the
+manifest exists the nightly skips the upload, so a publish never waits on it.
 
-`upload_frames.py` is incremental against `src/frames/.uploaded` and safe to
-rerun; a failure leaves the stamp alone so the next run retries.
+**Nightly**: with `RUN_FRAMES=1`, `site-publish.sh` runs `site-photos.sh up`
+before the Supabase load (new photos first, so no row points at a photo that is
+not there yet) and `site-photos.sh prune` after it (takedowns come down once
+nothing points at them). Neither can fail the publish; a photo that is missing
+hides its own thumbnail.
 
 ## 6. The archive, and deleting the videos
 
