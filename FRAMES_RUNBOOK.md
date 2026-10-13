@@ -124,8 +124,10 @@ manifest exists the nightly skips the upload, so a publish never waits on it.
 **Nightly**: with `RUN_FRAMES=1`, `site-publish.sh` runs `site-photos.sh up`
 before the Supabase load (new photos first, so no row points at a photo that is
 not there yet) and `site-photos.sh prune` after it (takedowns come down once
-nothing points at them). Neither can fail the publish; a photo that is missing
-hides its own thumbnail.
+nothing points at them). Neither can fail the publish, and neither can hold it
+up: each is stopped after `PHOTOS_TIMEOUT` seconds (900, like the load's
+`LOAD_TIMEOUT`) and the next night's run picks up what is left. A photo that is
+missing hides its own thumbnail.
 
 ## 6. The archive, and deleting the videos
 

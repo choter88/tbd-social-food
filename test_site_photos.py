@@ -3,15 +3,19 @@ Run with: python test_site_photos.py"""
 import os
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 KEY = "SECRET-SERVICE-KEY-123"
 CFG = ["SUPABASE_URL=https://x.supabase.co", f"SUPABASE_SERVICE_KEY={KEY}"]
 # stands in for the site repo's supabase/upload_frames.py: records how it was called
-STUB = '''import os, sys
+STUB = '''import os, sys, time
 open(os.environ["MARK"], "w").write(" ".join(sys.argv[1:]) + "|" + os.environ.get("SUPABASE_URL", "")
                                     + "|" + ("key" if os.environ.get("SUPABASE_SERVICE_KEY") else ""))
+if os.environ.get("STUB_HANG"):
+    open(os.environ["MARK"] + ".pid", "w").write(str(os.getpid()))
+    time.sleep(int(os.environ["STUB_HANG"]))
 print("uploaded 3, deleted 1; public prefix x")
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 '''
@@ -63,6 +67,30 @@ def test_a_failed_upload_does_not_fail_the_publish() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p, _ = run(tmp, CFG, "up", STUB_EXIT="1")
         assert p.returncode == 0 and "did not finish" in p.stdout, p.stdout
+
+
+def test_a_stalled_upload_is_stopped_and_does_not_fail_the_publish() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        t0 = time.time()
+        p, _ = run(tmp, CFG, "up", STUB_HANG="20", PHOTOS_TIMEOUT="1")
+        assert time.time() - t0 < 15, "the bound did not stop the uploader"
+        assert p.returncode == 0 and "site: photos (up): stopped after 1s" in p.stdout, p.stdout
+        pid = int((Path(tmp) / "mark.pid").read_text())
+        try:
+            os.kill(pid, 0)
+            raise AssertionError("the uploader is still running")
+        except ProcessLookupError:
+            pass
+
+
+def test_an_uploader_that_cannot_start_is_not_reported_as_done() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        bare = Path(tmp) / "bin"            # a PATH with the script's own tools and no python3
+        bare.mkdir()
+        for tool in ("dirname", "tail"):
+            (bare / tool).symlink_to(f"/usr/bin/{tool}")
+        p, mark = run(tmp, CFG, "up", PATH=str(bare))
+        assert p.returncode == 0 and mark is None and "did not finish" in p.stdout, (p.stdout, mark)
 
 
 def test_an_unknown_mode_is_harmless() -> None:

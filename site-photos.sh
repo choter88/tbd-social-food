@@ -8,9 +8,11 @@
 #          take, a pick under FRAME_MIN) comes down once no row points at it
 #
 # Never fails the publish: a photo that is not there hides its own thumbnail.
-# The first upload (tens of thousands of photos) is run by hand, which also
-# creates the manifest; until that exists this skips, so a publish never waits
-# on it.
+# Nor holds it up: the uploader is stopped after PHOTOS_TIMEOUT seconds (900),
+# like the load's LOAD_TIMEOUT, and the next run resumes where its manifest
+# stands. The first upload (tens of thousands of photos) is run by hand, which
+# also creates the manifest; until that exists this skips, so a publish never
+# waits on it.
 #
 #   SITE=/path/to/the/site/checkout ./site-photos.sh up|prune
 set -uo pipefail
@@ -34,8 +36,20 @@ if [ ! -f "$SITE/supabase/.frames-uploaded.json" ]; then
   exit 0
 fi
 LOG="$SITE.photos.log"
-if ( cd "$SITE" && SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py $FLAG ) > "$LOG" 2>&1; then
+# The uploader's own limit is 60 s per request, so a network that stalls (the
+# load hung 14 and 18 hours on 2026-10-01/02) would hold the publish lock for
+# minutes to hours. perl's alarm survives the exec and ends the uploader with
+# SIGALRM (status 142); the failed-exec guard keeps a missing python3 from
+# passing as a success.
+LIMIT="${PHOTOS_TIMEOUT:-900}"
+( cd "$SITE" && SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" \
+    /usr/bin/perl -e 'alarm shift; exec @ARGV or do { print STDERR "$ARGV[0]: $!\n"; exit 127 }' \
+    "$LIMIT" python3 supabase/upload_frames.py $FLAG ) > "$LOG" 2>&1
+RC=$?
+if [ "$RC" = 0 ]; then
   echo "site: photos ($MODE): $(tail -1 "$LOG")"
+elif [ "$RC" = 142 ]; then
+  echo "site: photos ($MODE): stopped after ${LIMIT}s (the publish goes ahead; the next one resumes)"
 else
   echo "site: photos ($MODE): did not finish (the publish goes ahead; a missing photo hides itself). Last lines ($LOG):"
   tail -3 "$LOG"
