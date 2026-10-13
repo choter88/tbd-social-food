@@ -766,7 +766,9 @@ pushes it to GitHub's `main`:
    frames pass): with it off the build still publishes the photos it has, so
    they still go up and come down. Needs `SUPABASE_URL` and
    `SUPABASE_SERVICE_KEY` in `.env` and the first upload done by hand
-   (FRAMES_RUNBOOK.md, section 5); without either it says so and moves on.
+   (FRAMES_RUNBOOK.md, section 5); without either, or while the site checkout
+   still has the old uploader (it must pass its own `--selftest`), it says so
+   and moves on.
 6. Loads the card text into Supabase. Since 2026-09-25 the live page does
    not ship quotes, dishes and prices; it asks Postgres per place
    (`place_get`), so a pushed place that is not loaded would appear without
