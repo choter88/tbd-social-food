@@ -781,7 +781,8 @@ pushes it to GitHub's `main`:
    a creator who asked to come down must come down.
 8. Commits and pushes. Any failure leaves GitHub as it was and says why in
    `scheduled.log`; the build's output is in `../nomnom-publish.build.log`,
-   the load's in `../nomnom-publish.seed.log`.
+   the load's in `../nomnom-publish.seed.log`, the photo uploader's in
+   `../nomnom-publish.photos.log` (the `prune` call overwrites `up`'s).
 
 **What is left for you: in Replit, open the Git pane, Pull, then Publish.**
 It works from any browser, including a phone. Pull first: publishing
@@ -815,8 +816,21 @@ one: `export_db.py` reads it without complaint and quietly publishes a
 smaller dataset.
 
 Deliberately not automated: Replit's Publish (a person should look before a
-public page changes). Loading Supabase is automated (step 6), which does put
-a database credential on this machine -- in `.env`, never committed.
+public page changes). Loading Supabase (step 6) and uploading the dish photos
+(steps 5 and 7) are automated, which does put two Supabase secrets on this
+machine, in `.env`, never committed:
+
+- `SUPABASE_DB_URL`, the load's database login (`postgresql://...`);
+- `SUPABASE_SERVICE_KEY`, the Storage `service_role` key. It bypasses
+  row-level security and can delete the whole `dish` bucket, not just upload.
+
+Every `ingest` command loads `.env`, so both sit in the environment of every
+ingest process and of the yt-dlp, ffmpeg, whisper and browser children it
+starts. If you would rather no ingest process sees the service key,
+`site-photos.sh` reads `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` from the file
+named by `ENV_FILE` (default `.env`): put those two lines in a separate file
+(`chmod 600`), set `ENV_FILE` to its full path in the publish job's environment
+(`com.reelingest.publish.plist`), and take the key out of `.env`.
 
 ## Moving to another machine
 
