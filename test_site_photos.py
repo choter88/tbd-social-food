@@ -72,6 +72,13 @@ def test_the_first_upload_is_not_the_nightlys_job() -> None:
         for mode in ("up", "prune"):
             p, mark = run(tmp, CFG, mode, manifest=False)
             assert p.returncode == 0 and mark is None and "no first upload yet" in p.stdout, (mode, p.stdout, mark)
+            # where to read how: a file that is on this repo's main, not a plan on a site branch
+            assert "FRAMES_RUNBOOK.md, section 5" in p.stdout and "dish-photos-web" not in p.stdout, p.stdout
+
+
+def test_the_docs_do_not_send_the_reader_to_a_plan_that_is_on_a_branch() -> None:
+    for name in ("FRAMES_RUNBOOK.md", "site-photos.sh", "README.md", ".env.example"):
+        assert "dish-photos-web" not in (HERE / name).read_text(), name
 
 
 def test_a_site_checkout_with_the_old_uploader_is_not_run() -> None:

@@ -9,11 +9,13 @@
 #          points at it
 #
 # Never fails the publish: a photo that is not there hides its own thumbnail.
-# Nor holds it up: the uploader is stopped after PHOTOS_TIMEOUT seconds (900),
-# like the load's LOAD_TIMEOUT, and the next run resumes where its manifest
-# stands. The first upload (tens of thousands of photos) is run by hand, which
-# also creates the manifest; until that exists this skips, so a publish never
-# waits on it.
+# Nor holds it up: the uploader is stopped after PHOTOS_TIMEOUT seconds
+# (default 900; the load's LOAD_TIMEOUT defaults to 300), and the next run
+# resumes where its manifest stands. The first upload (tens of thousands of
+# photos) is run by hand, FRAMES_RUNBOOK.md section 5, and the uploader creates
+# the manifest before it sends the first photo; until that exists this skips.
+# So an interrupted first upload leaves a manifest, and the nightly then
+# carries on with it, up to PHOTOS_TIMEOUT per call: rerun it the same day.
 #
 #   SITE=/path/to/the/site/checkout ./site-photos.sh up|prune
 set -uo pipefail
@@ -33,7 +35,7 @@ if [ -z "$SB" ] || [ -z "$SK" ]; then
   exit 0
 fi
 if [ ! -f "$SITE/supabase/.frames-uploaded.json" ]; then
-  echo "site: photos ($MODE): no first upload yet (the site repo's docs/superpowers/plans/2026-10-13-dish-photos-web.md, Task 4: run it by hand) -- skipped"
+  echo "site: photos ($MODE): no first upload yet (FRAMES_RUNBOOK.md, section 5: run it by hand) -- skipped"
   exit 0
 fi
 # Run the site's uploader only if it is the manifest-aware one. Before the
