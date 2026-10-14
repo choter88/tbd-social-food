@@ -397,8 +397,9 @@ use) carries its video (`video`), only a still that links to Instagram
 (`image`: a licensed track keeps the file out), or its broken page
 (`broken`), and when that was last checked. `ingest run` checks 8 to 14 per
 bout after its reels, `ingest embeds --limit N` a batch by hand, never more
-than `EMBEDS_PER_DAY` (1,200) a local day: reels never checked first, then
-any checked more than 60 days ago. An unknown answer never overwrites a known
+than `EMBEDS_PER_DAY` (1,200) a local day, so the first pass over the ~20,300
+published reels takes about 17 days: reels never checked first, then any
+checked more than 60 days ago. An unknown answer never overwrites a known
 one. `export-json` carries the state as `embed`; the site's build turns
 `image` and `broken` into the clip's `nv` flag.
 

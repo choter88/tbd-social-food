@@ -66,7 +66,6 @@
 --      (video), only a still that links to Instagram (image: a licensed
 --      track keeps the file out), or its broken page (broken); unknown when
 --      the page could not be read. Rechecked over time: ingest/embeds.py.
-PRAGMA user_version = 15;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -274,3 +273,6 @@ CREATE TABLE IF NOT EXISTS embeds (
     attempts    INTEGER NOT NULL DEFAULT 1,
     detail      TEXT
 );
+
+-- Last on purpose: a migration stopped partway must not already read as v15.
+PRAGMA user_version = 15;

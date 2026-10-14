@@ -29,21 +29,25 @@ RECHECK_DAYS = 60
 # times before it waits for the recheck like any other row.
 UNKNOWN_TRIES = 3
 # Never more embed pages than this in a local day, whatever the backlog: the
-# first pass is about 20,300 reels, so it takes a few days.
+# first pass over about 20,300 published reels takes about 17 days at 1,200 a
+# day.
 EMBEDS_PER_DAY = int(os.environ.get("EMBEDS_PER_DAY", "1200"))
 # Embed pages per bout of `ingest run`, after its reels.
 BOUT_EMBEDS = (8, 14)
 
 
 def classify_embed(html: str) -> str:
-    """What an embed page's own HTML says. The broken page first (it has no
-    media at all), then a video (the page's data names a video_url; a
-    playable reel's page also carries the still, so the still alone is not
-    enough), then the still."""
-    if "EmbedBrokenMedia" in html:
-        return "broken"
+    """What an embed page's own HTML says. A video first (the page's data
+    names a video_url, and only a playable reel's page has one), then the
+    broken page (it has no media at all), then the still. The video goes
+    before the broken marker because that marker can sit in a playable page
+    too, in a style rule or a template, and would read every reel as broken;
+    a playable reel's page also carries the still, so the still alone is not
+    enough for a video."""
     if "video_url" in html:
         return "video"
+    if "EmbedBrokenMedia" in html:
+        return "broken"
     if "EmbeddedMediaImage" in html:
         return "image"
     return "unknown"
@@ -111,9 +115,10 @@ def check(page, sc: str) -> str:
     """Load one reel's embed in the anonymous browser and classify the
     response's own HTML. Raises Blocked on a login wall, a challenge or a
     429, as a reel page does; anything else that goes wrong is "unknown"."""
-    # Checked per page, as fetch_reel does: a login can happen mid-bout.
-    reelpage.ensure_logged_out(page.context)
     try:
+        # Checked per page, as fetch_reel does: a login can happen mid-bout.
+        # Inside the try because a closed browser window raises here too.
+        reelpage.ensure_logged_out(page.context)
         resp = page.goto(EMBED_URL.format(sc), wait_until="domcontentloaded")
     except Exception:
         return "unknown"
@@ -132,8 +137,8 @@ def check_some(conn, published: frozenset, n: int, now_iso, say,
     """Check up to `n` embeds (fewer once today's EMBEDS_PER_DAY is spent) in
     one anonymous-browser sitting, paced like reel pages (BATCH_SLEEP_MIN/MAX).
     Returns how many pages were loaded. Raises Blocked as fetch_urls does:
-    straight from a wall, or after UNKNOWN_STREAK_TO_TRIP unreadable pages in
-    a row. `browser` and `sleep` are for tests."""
+    straight from a wall, or after UNKNOWN_STREAK_TO_TRIP unreadable new
+    pages in a row (retries aside). `browser` and `sleep` are for tests."""
     n = min(n, EMBEDS_PER_DAY - checked_today(conn))
     batch = todo(conn, published, datetime.now(timezone.utc), n)
     if not batch:

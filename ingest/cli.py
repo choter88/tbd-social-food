@@ -27,6 +27,10 @@ from . import (batch, breaker, collect, contacts, db, discover, embeds, extract,
                score, sheet, transcribe, usage)
 
 
+# The lock run-ingest.sh and discover-sitting.sh hold for their whole run.
+INGEST_LOCK = Path("/tmp/reel-ingest.lock")
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -771,15 +775,20 @@ def cmd_export_json(conn, types: str | None = None) -> None:
                   m.restaurant_name_native, m.cuisine, m.notable_quote_en,
                   m.overall_verdict_en, p.language,
                   pf.hero_t, pf.hero_conf, pf.venue_t, pf.venue_conf,
-                  em.state AS embed_state
+                  p.shortcode
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
            JOIN mentions m ON m.extraction_id = e.id
            LEFT JOIN post_frames pf ON pf.post_id = p.id
-           LEFT JOIN embeds em ON em.shortcode = p.shortcode
            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
            {where}
            ORDER BY p.id, m.id""", args).fetchall()
+
+    # Keyed on the URL's code, like the published index, the checker and the
+    # hero/venue paths: a post reached by an alias URL is stored under a
+    # different shortcode than the one its embed was checked under.
+    embed_states = {r["shortcode"]: r["state"]
+                    for r in conn.execute("SELECT shortcode, state FROM embeds")}
 
     def mention_items(mention_id):
         return [{"item": i["item"], "item_type": i["item_type"],
@@ -841,7 +850,7 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         "venue_conf": r["venue_conf"],
         # whether Instagram's embed of the reel carries its video
         # (ingest/embeds.py); null until it has been checked
-        "embed": r["embed_state"],
+        "embed": embed_states.get(fetch.parse_shortcode(r["url"]) or r["shortcode"]),
     } for r in rows]
     json.dump(out, sys.stdout, indent=2)
     print(file=sys.stdout)  # trailing newline, harmless in JSON, tidy in a file
@@ -1734,13 +1743,48 @@ def load_published(path) -> frozenset:
         return frozenset()
 
 
-def cmd_embeds(conn, published: str, limit: int) -> None:
+def _take_ingest_lock(lock: Path) -> str | None:
+    """Take the lock run-ingest.sh and discover-sitting.sh share: a directory
+    holding its owner's pid. None once taken; otherwise why not. A lock whose
+    owner is gone (a run killed too hard for its trap to fire) is reclaimed."""
+    try:
+        os.mkdir(lock)
+    except FileExistsError:
+        try:
+            owner = int((lock / "pid").read_text().strip())
+        except (OSError, ValueError):
+            owner = 0
+        if owner > 0:
+            try:
+                os.kill(owner, 0)
+            except (OSError, OverflowError):
+                pass
+            else:
+                return f"ingest run (pid {owner}) holds the lock"
+        shutil.rmtree(lock, ignore_errors=True)
+        try:
+            os.mkdir(lock)
+        except OSError:
+            return "could not take the lock"
+    (lock / "pid").write_text(f"{os.getpid()}\n")
+    (lock / "started").write_text(datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n")
+    return None
+
+
+def cmd_embeds(conn, published: str, limit: int, lock: Path = INGEST_LOCK) -> None:
     """Check up to `limit` embed pages now (never past EMBEDS_PER_DAY): the
-    daily run does a few per bout; this is for a batch by hand."""
+    daily run does a few per bout; this is for a batch by hand. It holds the
+    ingest lock while it works, because Chromium cannot share the .pw-anon
+    profile between two processes; `cmd_run` does not take it, as
+    run-ingest.sh already holds it."""
     until = breaker.blocked_until()
     if until:
         print(f"blocked until {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}) -- "
               "not starting", file=sys.stderr)
+        return
+    why = _take_ingest_lock(lock)
+    if why:
+        print(f"embeds: {why} -- not starting", file=sys.stderr)
         return
     try:
         n = embeds.check_some(conn, load_published(published), limit, now_iso, say)
@@ -1749,6 +1793,8 @@ def cmd_embeds(conn, published: str, limit: int) -> None:
         print(f"BLOCKED by Instagram ({e}). No run will start before "
               f"{until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}).", file=sys.stderr)
         return
+    finally:
+        shutil.rmtree(lock, ignore_errors=True)
     print(f"{n} embed pages checked", file=sys.stderr)
 
 

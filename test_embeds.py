@@ -9,8 +9,11 @@ import io
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from ingest import breaker, cli, db, embeds
 
@@ -34,6 +37,10 @@ def test_classify_embed() -> None:
     assert embeds.classify_embed(broken) == "broken"
     assert embeds.classify_embed("<html><body>Log in</body></html>") == "unknown"
     assert embeds.classify_embed("") == "unknown"
+    # The broken marker elsewhere in a playable reel's page (a style rule, a
+    # template) must not hide its video: a broken page has no video data.
+    assert embeds.classify_embed(
+        '<style>.EmbedBrokenMedia{display:none}</style>' + video) == "video"
 
 
 def test_a_fresh_file_and_a_v14_file_have_the_table() -> None:
@@ -54,6 +61,36 @@ def test_a_fresh_file_and_a_v14_file_have_the_table() -> None:
             pass
         else:
             raise AssertionError("a state outside video/image/broken/unknown was stored")
+
+
+def test_a_migration_that_stops_partway_is_not_stamped_current() -> None:
+    """The version is stamped by the schema script's last statement, so a v14
+    file whose migration fails at the embeds table is still v14 and is
+    migrated again next time."""
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = _db(tmp)
+        conn.execute("DROP TABLE embeds")
+        conn.execute("CREATE INDEX embeds ON posts(id)")   # makes CREATE TABLE embeds fail
+        conn.execute("PRAGMA user_version = 14")
+        conn.commit()
+        conn.close()
+        try:
+            db.connect()
+        except sqlite3.OperationalError:
+            pass
+        else:
+            raise AssertionError("the migration should have failed at the embeds table")
+        raw = sqlite3.connect(os.environ["REELS_DB"])
+        try:
+            assert raw.execute("PRAGMA user_version").fetchone()[0] == 14
+            raw.execute("DROP INDEX embeds")
+            raw.commit()
+        finally:
+            raw.close()
+        conn = db.connect()     # and a retry completes it
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'embeds'").fetchone()
 
 
 def test_record_never_forgets_a_known_state() -> None:
@@ -167,6 +204,52 @@ def test_check_reads_the_response_and_stops_on_a_wall() -> None:
             raise AssertionError(f"{sc} should have tripped the breaker")
 
 
+class _GoneCtx:
+    """A context whose browser window was closed: every call raises."""
+
+    def cookies(self, url):
+        raise RuntimeError("Target page, context or browser has been closed")
+
+
+def test_check_says_unknown_when_the_browser_window_was_closed() -> None:
+    page = _Page({})
+    page.context = _GoneCtx()
+    assert embeds.check(page, "V") == "unknown"
+    assert page.asked == []
+
+
+def test_check_some_does_not_open_the_browser_when_nothing_is_due() -> None:
+    opened = []
+
+    @contextlib.contextmanager
+    def browser():
+        opened.append(1)
+        yield _Page({})
+
+    stamp = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    quiet = lambda m: None
+    saved = embeds.EMBEDS_PER_DAY
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = _db(tmp)
+            embeds.EMBEDS_PER_DAY = 100
+            # nothing published
+            assert embeds.check_some(conn, frozenset(), 10, stamp, quiet, browser, lambda s: None) == 0
+            # published, but checked a moment ago
+            embeds.record(conn, "A", "video", stamp())
+            assert embeds.check_some(conn, frozenset({"A"}), 10, stamp, quiet, browser, lambda s: None) == 0
+            # something is due, but today's cap is spent
+            embeds.EMBEDS_PER_DAY = 1
+            assert embeds.check_some(conn, frozenset({"A", "B"}), 10, stamp, quiet, browser,
+                                     lambda s: None) == 0
+            # and none asked for
+            embeds.EMBEDS_PER_DAY = 100
+            assert embeds.check_some(conn, frozenset({"B"}), 0, stamp, quiet, browser, lambda s: None) == 0
+    finally:
+        embeds.EMBEDS_PER_DAY = saved
+    assert opened == [], "the browser was opened with nothing to check"
+
+
 def test_check_some_paces_keeps_the_days_cap_and_trips_on_unreadable_pages() -> None:
     u = embeds.EMBED_URL.format
     page = _Page({**{u(f"S{i}"): (200, '<img class="EmbeddedMediaImage">', None) for i in range(5)},
@@ -264,6 +347,70 @@ def test_check_some_does_not_count_a_retried_unknown_toward_the_breaker() -> Non
         embeds.EMBEDS_PER_DAY = saved
 
 
+def test_embeds_by_hand_stands_aside_while_the_run_holds_the_lock() -> None:
+    """The daily run and discover-sitting.sh share /tmp/reel-ingest.lock (a
+    directory with the owner's pid in it) because Chromium cannot share the
+    .pw-anon profile between two processes."""
+    calls = []
+    saved = cli.embeds.check_some
+    cwd = os.getcwd()
+
+    def fake(conn, published, n, now_iso, say, *a, **k):
+        calls.append((published, n, (lock / "pid").read_text().strip()))
+        return 0
+
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = _db(tmp)
+        os.chdir(tmp)   # the breaker's .blocked-until is looked up in the cwd
+        lock = Path(tmp) / "reel-ingest.lock"
+        index = Path(tmp) / "places.json"
+        index.write_text(json.dumps([{"clips": [{"url": "https://www.instagram.com/reel/ABC/"}]}]))
+        cli.embeds.check_some = fake
+        try:
+            # held by a live process (this one): stands aside, leaves it alone
+            lock.mkdir()
+            (lock / "pid").write_text(f"{os.getpid()}\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                cli.cmd_embeds(conn, str(index), 5, lock=lock)
+            assert calls == [], calls
+            assert f"embeds: ingest run (pid {os.getpid()}) holds the lock -- not starting" in err.getvalue(), \
+                err.getvalue()
+            assert (lock / "pid").read_text().strip() == str(os.getpid())
+
+            # held by a dead process (a killed run's leftover): reclaimed, held
+            # for the check, removed after
+            gone = subprocess.Popen([sys.executable, "-c", "pass"])
+            gone.wait()
+            (lock / "pid").write_text(f"{gone.pid}\n")
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.cmd_embeds(conn, str(index), 5, lock=lock)
+            assert calls == [(frozenset({"ABC"}), 5, str(os.getpid()))], calls
+            assert not lock.exists(), "the lock was left behind"
+
+            # a lock directory with no pid in it at all is stale too
+            lock.mkdir()
+            with contextlib.redirect_stderr(io.StringIO()):
+                cli.cmd_embeds(conn, str(index), 5, lock=lock)
+            assert len(calls) == 2 and not lock.exists(), calls
+
+            # and it is released when the check fails
+            def boom(*a, **k):
+                raise RuntimeError("boom")
+            cli.embeds.check_some = boom
+            try:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    cli.cmd_embeds(conn, str(index), 5, lock=lock)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("the failure should have propagated")
+            assert not lock.exists(), "the lock was left behind after a failure"
+        finally:
+            cli.embeds.check_some = saved
+            os.chdir(cwd)
+
+
 def test_load_published_is_empty_without_an_index() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         missing = os.path.join(tmp, "nope.json")
@@ -288,13 +435,27 @@ def test_export_carries_the_embed_state() -> None:
             pid = db.upsert_post(conn, url=f"https://www.instagram.com/reel/{sc}/", shortcode=sc, status="ok")
             db.insert_extraction(conn, pid, "m", {"content_type": "review", "mentions": [
                 {"restaurant_name": f"R{sc}", "items": []}]}, "{}", "now")
+        # An alias: the post's URL names one code, the post is stored under
+        # another. The published index and the checker key on the URL's code.
+        pid = db.upsert_post(conn, url="https://www.instagram.com/reel/URLCODE/", shortcode="OWNCODE", status="ok")
+        db.insert_extraction(conn, pid, "m", {"content_type": "review", "mentions": [
+            {"restaurant_name": "RAlias", "items": []}]}, "{}", "now")
+        # A URL with no code in it falls back to the post's own shortcode.
+        pid = db.upsert_post(conn, url="https://www.instagram.com/share/xyz/", shortcode="FALLBACK", status="ok")
+        db.insert_extraction(conn, pid, "m", {"content_type": "review", "mentions": [
+            {"restaurant_name": "RFallback", "items": []}]}, "{}", "now")
         embeds.record(conn, "A", "image", "2026-10-14T10:00:00+00:00")
+        embeds.record(conn, "URLCODE", "broken", "2026-10-14T10:00:00+00:00")
+        embeds.record(conn, "OWNCODE", "video", "2026-10-14T10:00:00+00:00")   # not what the index keys on
+        embeds.record(conn, "FALLBACK", "video", "2026-10-14T10:00:00+00:00")
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
             cli.cmd_export_json(conn, "all")
-        rows = {r["url"].rstrip("/").rsplit("/", 1)[-1]: r for r in json.loads(out.getvalue())}
-        assert rows["A"]["embed"] == "image", rows["A"]
-        assert rows["B"]["embed"] is None, rows["B"]
+        rows = {r["restaurant_name"]: r for r in json.loads(out.getvalue())}
+        assert rows["RA"]["embed"] == "image", rows["RA"]
+        assert rows["RB"]["embed"] is None, rows["RB"]
+        assert rows["RAlias"]["embed"] == "broken", rows["RAlias"]
+        assert rows["RFallback"]["embed"] == "video", rows["RFallback"]
 
 
 if __name__ == "__main__":
