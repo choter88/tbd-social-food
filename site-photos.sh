@@ -87,8 +87,9 @@ elif [ "$RC" = 142 ]; then
 else
   echo "site: photos ($MODE): did not finish (the publish goes ahead; a missing photo hides itself). Last lines ($LOG):"
   # With many failures the "N failed; a rerun retries them:" header is further
-  # up than the last three lines: show it too, once.
-  { grep -E '^[0-9]+ failed' "$LOG"; tail -3 "$LOG"; } | awk '!seen[$0]++'
+  # up than the last three lines: show it too, once, in the log's order.
+  awk '{ l[NR] = $0 } /^[0-9]+ failed/ { h[NR] = 1 }
+       END { for (i = 1; i <= NR; i++) if (h[i] || i > NR - 3) print l[i] }' "$LOG"
 fi
 return 0
 }

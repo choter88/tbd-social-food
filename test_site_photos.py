@@ -185,6 +185,8 @@ def test_a_failed_upload_shows_the_failed_header_and_keeps_the_order() -> None:
         assert p.stdout.count("3 failed;") == 1, p.stdout
         p, _ = run(tmp, CFG, "up", STUB_FAIL="keys", STUB_KEYS="1")     # the header is in the last three lines too
         assert p.stdout.count("1 failed; a rerun retries them:") == 1, "the header is shown once"
+        shown = p.stdout.index("5 published photos"), p.stdout.index("1 failed; a rerun"), p.stdout.index("AAA/dish1.jpg")
+        assert list(shown) == sorted(shown), "and the lines are in the order the uploader said them"
         assert KEY not in p.stdout + p.stderr, "the key is never printed"
         p, _ = run(tmp, CFG, "up", STUB_FAIL="order")
         assert p.stdout.index("first, on stdout") < p.stdout.index("second, on stderr"), p.stdout
