@@ -74,9 +74,11 @@ esac
 LOG="$SITE.photos.log"
 # The uploader's own limit is 60 s per request, so a network that stalls (the
 # load hung 14 and 18 hours on 2026-10-01/02) would hold the publish lock for
-# minutes to hours: LIMIT ends it.
+# minutes to hours: LIMIT ends it. python3 -u: written to a file, its stdout
+# would otherwise reach the log after its stderr, and the last lines below would
+# not be the last things it said.
 ( cd "$SITE" && SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" \
-    /usr/bin/perl -e "$ALARM" "$LIMIT" python3 supabase/upload_frames.py $FLAG ) > "$LOG" 2>&1
+    /usr/bin/perl -e "$ALARM" "$LIMIT" python3 -u supabase/upload_frames.py $FLAG ) > "$LOG" 2>&1
 RC=$?
 if [ "$RC" = 0 ]; then
   echo "site: photos ($MODE): $(tail -1 "$LOG")"
@@ -84,7 +86,9 @@ elif [ "$RC" = 142 ]; then
   echo "site: photos ($MODE): stopped after ${LIMIT}s (the publish goes ahead; the next one resumes)"
 else
   echo "site: photos ($MODE): did not finish (the publish goes ahead; a missing photo hides itself). Last lines ($LOG):"
-  tail -3 "$LOG"
+  # With many failures the "N failed; a rerun retries them:" header is further
+  # up than the last three lines: show it too, once.
+  { grep -E '^[0-9]+ failed' "$LOG"; tail -3 "$LOG"; } | awk '!seen[$0]++'
 fi
 return 0
 }

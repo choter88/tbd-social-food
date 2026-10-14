@@ -30,6 +30,18 @@ open(os.environ["MARK"], "w").write(" ".join(sys.argv[1:]) + "|" + os.environ.ge
 if os.environ.get("STUB_HANG"):
     open(os.environ["MARK"] + ".pid", "w").write(str(os.getpid()))
     time.sleep(int(os.environ["STUB_HANG"]))
+fail = os.environ.get("STUB_FAIL")
+if fail == "keys":      # what the real uploader does: the plan line to stdout (block-buffered into a file),
+    print("5 published photos: 5 to upload (0.2 MB), 0 no longer published, 0 with no file in src/frames")
+    n = int(os.environ.get("STUB_KEYS", "3"))
+    print(f"{n} failed; a rerun retries them:", file=sys.stderr)      # then the header and the keys on stderr
+    for i in range(1, n + 1):
+        print(f"  AAA/dish{i}.jpg: HTTP Error 500: boom", file=sys.stderr)
+    sys.exit(1)
+if fail == "order":
+    print("first, on stdout")
+    print("second, on stderr", file=sys.stderr)
+    sys.exit(1)
 print("uploaded 3, deleted 1; public prefix x")
 sys.exit(int(os.environ.get("STUB_EXIT", "0")))
 '''
@@ -158,6 +170,24 @@ def test_a_failed_upload_does_not_fail_the_publish() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p, _ = run(tmp, CFG, "up", STUB_EXIT="1")
         assert p.returncode == 0 and "did not finish" in p.stdout, p.stdout
+
+
+def test_a_failed_upload_shows_the_failed_header_and_keeps_the_order() -> None:
+    # the uploader's stdout is block-buffered when it writes to a file, so it reached the log after
+    # its stderr; and `tail -3` alone dropped the "N failed; a rerun retries them:" header
+    with tempfile.TemporaryDirectory() as tmp:
+        p, _ = run(tmp, CFG, "up", STUB_FAIL="keys")
+        assert p.returncode == 0 and "did not finish" in p.stdout, p.stdout
+        assert "3 failed; a rerun retries them:" in p.stdout, p.stdout
+        lines = p.stdout.splitlines()
+        head = lines.index("3 failed; a rerun retries them:")
+        assert [ln.strip() for ln in lines[head + 1:]] == [f"AAA/dish{i}.jpg: HTTP Error 500: boom" for i in (1, 2, 3)], p.stdout
+        assert p.stdout.count("3 failed;") == 1, p.stdout
+        p, _ = run(tmp, CFG, "up", STUB_FAIL="keys", STUB_KEYS="1")     # the header is in the last three lines too
+        assert p.stdout.count("1 failed; a rerun retries them:") == 1, "the header is shown once"
+        assert KEY not in p.stdout + p.stderr, "the key is never printed"
+        p, _ = run(tmp, CFG, "up", STUB_FAIL="order")
+        assert p.stdout.index("first, on stdout") < p.stdout.index("second, on stderr"), p.stdout
 
 
 def test_a_stalled_upload_is_stopped_and_does_not_fail_the_publish() -> None:
