@@ -966,6 +966,46 @@ def cmd_add(conn, handles: list[str], push: bool) -> None:
     print(f"pushed — the next scheduled run will pick up {len(added)} new creator(s)")
 
 
+def cmd_place_dupes(site: str, limit: int | None, dry_run: bool) -> None:
+    """Look-alike places in one city, judged once by Claude, decisions into
+    the site's place_merges.tsv (see ingest/dupes.py). Each request's
+    verdicts are written as they land, so a killed run keeps them."""
+    from . import dupes
+    root = Path(site).expanduser()
+    canon_mod = dupes.load_canon(root)
+    path = dupes.merges_path(root)
+    places = json.loads((root / "src" / "places.json").read_text())
+    places = places["places"] if isinstance(places, dict) else places
+    todo = dupes.candidates(places, canon_mod, dupes.decided(path))
+    print(f"place-dupes: {len(todo)} undecided look-alike pairs"
+          + (f", judging the first {limit}" if limit is not None and limit < len(todo) else ""))
+    todo = todo[:limit] if limit is not None else todo
+    if dry_run:
+        for c in todo:
+            print(f"  {c['rule']:6} {c['city']}: {c['pa']['name']} / {c['pb']['name']}")
+        return
+    same = diff = failed = 0
+    for i in range(0, len(todo), dupes.PER_CALL):
+        chunk = todo[i:i + dupes.PER_CALL]
+        try:
+            verdicts = dupes.judge(chunk)
+            failed = 0
+        except Exception as e:                 # one bad request skips its chunk, not the run
+            print(f"place-dupes: a request failed ({e}); its pairs stay undecided")
+            failed += 1
+            if failed == 2:                    # twice running is the key or the API, not the pairs
+                print("place-dupes: stopping")
+                break
+            continue
+        dupes.append(path, [dupes.row(chunk[v["i"]], v) for v in verdicts])
+        for v in verdicts:
+            c = chunk[v["i"]]
+            same += v["same"]; diff += not v["same"]
+            if v["same"]:
+                print(f"  same: {c['city']}: {c['pa']['name']} / {c['pb']['name']}")
+    print(f"place-dupes: {same} merged, {diff} kept apart -> {path}")
+
+
 def cmd_discover(conn, city: str, angles: list[str]) -> None:
     """Stage 1+2 of creator discovery for one metro. No Instagram traffic.
 
@@ -2433,6 +2473,13 @@ def main() -> None:
                    help="keep going until the queue is empty (or --timeout)")
     p.add_argument("--timeout", type=int, default=3600, help="seconds, with --drain")
 
+    p = sub.add_parser("place-dupes",
+                       help="have Claude judge look-alike places in one city (site's place_merges.tsv)")
+    p.add_argument("--site", default=str(Path(__file__).resolve().parent.parent.parent / "nomnom-publish"),
+                   help="the site repo (default: ../nomnom-publish)")
+    p.add_argument("--limit", type=int, help="judge at most N pairs this run")
+    p.add_argument("--dry-run", action="store_true", help="list the pairs, ask nothing")
+
     p = sub.add_parser("usage", help="Claude API spend by kind and model, from api_calls")
     p.add_argument("--days", type=int, default=7)
 
@@ -2695,6 +2742,8 @@ def main() -> None:
                 extract_batch.tick(conn, say=say_)
                 q, s = extract_batch.counts(conn)
             print(f"extraction queue: {q} unsubmitted, {s} running")
+        elif args.cmd == "place-dupes":
+            cmd_place_dupes(args.site, args.limit, args.dry_run)
         elif args.cmd == "usage":
             print(usage.summary(args.days))
         elif args.cmd == "reextract":
