@@ -22,9 +22,9 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import (batch, breaker, collect, contacts, db, discover, extract, extract_batch,
-               fetch, frames, geocode, pace, profiles, reelpage, score, sheet,
-               transcribe, usage)
+from . import (batch, breaker, collect, contacts, db, discover, embeds, extract,
+               extract_batch, fetch, frames, geocode, pace, profiles, reelpage,
+               score, sheet, transcribe, usage)
 
 
 def now_iso() -> str:
@@ -1360,7 +1360,7 @@ def next_chunk(pool: list[str], just_found: list[str], n: int,
     return chunk
 
 
-def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
+def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str | None = None) -> None:
     """Collect and fetch in alternating bouts rather than two long phases.
 
     `collect` then `batch` produces an unmistakable shape: forty profile
@@ -1377,6 +1377,9 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     Everything durable already survives interruption (URLs are appended and
     the watermark recorded per creator, posts commit per reel), so a killed
     run still loses only whatever bout was in flight.
+
+    After each bout's reels it checks a few published reels' embed pages
+    (ingest/embeds.py), within EMBEDS_PER_DAY.
     """
     until = breaker.blocked_until()
     if until:
@@ -1408,6 +1411,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
 
     plan = fresh_plan()
     known = known_for_catchup(conn, path)
+    # The reels whose embed pages the bouts check, refreshed each morning.
+    pub = load_published(published) if published else frozenset()
 
     # Anything collected on an earlier run but never fetched. Shuffled for
     # the same reason batch shuffles: the file is grouped by creator.
@@ -1431,7 +1436,7 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     session_start, session_len = time.monotonic(), new_session()
 
     def sleep_until_morning(seconds: float, why: str) -> None:
-        nonlocal plan, known, bed, session_start, session_len
+        nonlocal plan, known, bed, session_start, session_len, pub
         print(f"--- {why} at {datetime.now():%H:%M}, up around "
               f"{int(wake):02d}:{int(wake % 1 * 60):02d} ---", file=sys.stderr)
         time.sleep(seconds)
@@ -1440,6 +1445,7 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
         # A run can span days; without this the roster is visited once and
         # every later day only drains the pool.
         plan, known = fresh_plan(), known_for_catchup(conn, path)
+        pub = load_published(published) if published else frozenset()
         print(f"--- new day: {len(plan)} creators to visit ---", file=sys.stderr)
 
     print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
@@ -1485,6 +1491,10 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
                 fetched_total += done
                 taken = set(chunk)
                 pool = [u for u in pool if u not in taken]
+            # A few embed pages, after the bout's reels (ingest/embeds.py). A
+            # block from them ends the run like a reel page's would.
+            if pub:
+                embeds.check_some(conn, pub, random.randint(*embeds.BOUT_EMBEDS), now_iso, say)
             # this bout's reels into a batch, and any batch that has ended stored
             extract_batch.tick(conn, say=lambda m: print(m, file=sys.stderr))
 
@@ -1700,6 +1710,41 @@ def published_shortcodes(path: str) -> frozenset:
             if sc:
                 out.add(sc)
     return frozenset(out)
+
+
+def default_published() -> Path:
+    """The site's built index in the publish clone (site-publish.sh's SITE)."""
+    site = os.environ.get("NOMNOM_DIR") or str(Path.cwd().parent / "nomnom-publish")
+    return Path(site) / "src" / "places.json"
+
+
+def load_published(path) -> frozenset:
+    """The shortcodes the site publishes, or none (with a note) when its index
+    is not there, does not parse, or is not shaped like an index (it would
+    otherwise end the run at its start): the embed check then does nothing."""
+    try:
+        return published_shortcodes(str(path))
+    except Exception as e:
+        print(f"embeds: no published index at {path} ({e}) -- skipping", file=sys.stderr)
+        return frozenset()
+
+
+def cmd_embeds(conn, published: str, limit: int) -> None:
+    """Check up to `limit` embed pages now (never past EMBEDS_PER_DAY): the
+    daily run does a few per bout; this is for a batch by hand."""
+    until = breaker.blocked_until()
+    if until:
+        print(f"blocked until {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}) -- "
+              "not starting", file=sys.stderr)
+        return
+    try:
+        n = embeds.check_some(conn, load_published(published), limit, now_iso, say)
+    except breaker.Blocked as e:
+        until = breaker.trip(str(e))
+        print(f"BLOCKED by Instagram ({e}). No run will start before "
+              f"{until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}).", file=sys.stderr)
+        return
+    print(f"{n} embed pages checked", file=sys.stderr)
 
 
 def frames_todo(conn, limit: int | None, post_id: int | None,
@@ -2591,6 +2636,19 @@ def main() -> None:
     p.add_argument("--deep", action="store_true",
                    help="ignore the catch-up watermark and scroll every "
                         "creator to the limit (backfill older reels)")
+    p.add_argument("--published", metavar="PLACES_JSON", default=str(default_published()),
+                   help="the site's built index, whose reels' embed pages the "
+                        "bouts check (default: %(default)s)")
+
+    p = sub.add_parser("embeds",
+                       help="check whether Instagram's embed of each published "
+                            "reel carries its video (ingest/embeds.py); the "
+                            "daily run also does a few per bout")
+    p.add_argument("--published", metavar="PLACES_JSON", default=str(default_published()),
+                   help="the site's built index (default: %(default)s)")
+    p.add_argument("--limit", type=int, default=100,
+                   help="at most this many now, never past EMBEDS_PER_DAY "
+                        "(default: %(default)s)")
 
     p = sub.add_parser("add",
                        help="add creator handles to creators.txt, then commit "
@@ -2734,7 +2792,9 @@ def main() -> None:
         elif args.cmd == "add":
             cmd_add(conn, args.handles, not args.no_push)
         elif args.cmd == "run":
-            cmd_run(conn, args.from_file, args.urls, args.browser)
+            cmd_run(conn, args.from_file, args.urls, args.browser, args.published)
+        elif args.cmd == "embeds":
+            cmd_embeds(conn, args.published, args.limit)
         elif args.cmd == "site-logos":
             copied, missing = fill_site_logos(conn, Path(args.roster), Path(args.logos))
             if missing and args.fetch:

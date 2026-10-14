@@ -118,6 +118,169 @@ def test_checked_today_uses_the_local_day() -> None:
         assert embeds.checked_today(conn, now) == 2
 
 
+class _Resp:
+    def __init__(self, status, body):
+        self.status, self._body = status, body
+
+    def text(self):
+        return self._body
+
+
+class _Ctx:
+    """The browser context ensure_logged_out reads: never logged in."""
+
+    def cookies(self, url):
+        return []
+
+
+class _Page:
+    """A stand-in for a Playwright page: goto answers from a table of
+    url -> (status, body, final url or None)."""
+
+    def __init__(self, answers):
+        self.answers, self.url, self.context, self.asked = answers, "", _Ctx(), []
+
+    def goto(self, url, wait_until=None):
+        status, body, final = self.answers[url]
+        self.asked.append(url)
+        self.url = final or url
+        return _Resp(status, body)
+
+
+def test_check_reads_the_response_and_stops_on_a_wall() -> None:
+    u = embeds.EMBED_URL.format
+    page = _Page({
+        u("V"): (200, '{\\"video_url\\":\\"x\\"}', None),
+        u("I"): (200, '<img class="EmbeddedMediaImage">', None),
+        u("W"): (200, "<html></html>", "https://www.instagram.com/accounts/login/?next=/reel/W/embed/"),
+        u("C"): (200, "<html></html>", "https://www.instagram.com/challenge/"),
+        u("T"): (429, "", None),
+    })
+    assert embeds.check(page, "V") == "video"
+    assert embeds.check(page, "I") == "image"
+    for sc in ("W", "C", "T"):
+        try:
+            embeds.check(page, sc)
+        except breaker.Blocked as e:
+            assert e.profile == "anon", e
+        else:
+            raise AssertionError(f"{sc} should have tripped the breaker")
+
+
+def test_check_some_paces_keeps_the_days_cap_and_trips_on_unreadable_pages() -> None:
+    u = embeds.EMBED_URL.format
+    page = _Page({**{u(f"S{i}"): (200, '<img class="EmbeddedMediaImage">', None) for i in range(5)},
+                  **{u(f"X{i}"): (200, "<html></html>", None) for i in range(5)}})
+
+    @contextlib.contextmanager
+    def browser():
+        yield page
+
+    slept = []
+    stamp = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    quiet = lambda m: None
+    saved = embeds.EMBEDS_PER_DAY
+    embeds.EMBEDS_PER_DAY = 3
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            conn = _db(tmp)
+            pub = frozenset(f"S{i}" for i in range(5))
+            assert embeds.check_some(conn, pub, 10, stamp, quiet, browser, slept.append) == 3
+            assert len(slept) == 2, slept   # a pause between pages, none before the first
+            assert embeds.check_some(conn, pub, 10, stamp, quiet, browser, slept.append) == 0
+            assert [r[0] for r in conn.execute("SELECT state FROM embeds")] == ["image"] * 3
+            embeds.EMBEDS_PER_DAY = 100
+            try:
+                embeds.check_some(conn, frozenset(f"X{i}" for i in range(5)), 10, stamp, quiet,
+                                  browser, slept.append)
+            except breaker.Blocked as e:
+                assert "unreadable" in str(e), e
+            else:
+                raise AssertionError("three unreadable embed pages in a row should trip the breaker")
+            unknown = conn.execute("SELECT COUNT(*) FROM embeds WHERE state = 'unknown'").fetchone()[0]
+            assert unknown == breaker.UNKNOWN_STREAK_TO_TRIP, unknown
+    finally:
+        embeds.EMBEDS_PER_DAY = saved
+
+
+def test_check_some_does_not_count_a_retried_unknown_toward_the_breaker() -> None:
+    """As fetch_urls: a reel whose embed already came back unreadable, drawn
+    again, failing again says nothing about the session. As the backlog
+    drains, persistently unreadable embeds end up adjacent in a batch."""
+    u = embeds.EMBED_URL.format
+    unreadable = (200, "<html></html>", None)
+    page = _Page({**{u(sc): unreadable for sc in ("N0", "N1", "Q0", "R0", "R1", "R2", "P0")},
+                  u("O0"): (200, '{\\"video_url\\":\\"x\\"}', None)})
+
+    @contextlib.contextmanager
+    def browser():
+        yield page
+
+    stamp = lambda: datetime.now(timezone.utc).isoformat(timespec="seconds")
+    quiet = lambda m: None
+    # The previous local day, so todo offers the unknown rows again.
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    yesterday = (midnight - timedelta(hours=1)).astimezone(timezone.utc).isoformat(timespec="seconds")
+
+    def run(retried, new_reels):
+        """check_some over `retried` (unknown yesterday) and `new_reels`;
+        returns (pages loaded or the Blocked raised, db)."""
+        conn = db.connect()
+        for sc in retried:
+            embeds.record(conn, sc, "unknown", yesterday)
+        pub = frozenset(retried) | frozenset(new_reels)
+        try:
+            return embeds.check_some(conn, pub, 10, stamp, quiet, browser, lambda s: None), conn
+        except breaker.Blocked as e:
+            return e, conn
+
+    saved = embeds.EMBEDS_PER_DAY
+    embeds.EMBEDS_PER_DAY = 100
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["REELS_DB"] = os.path.join(tmp, "a.db")
+            # three retries unreadable again, in a row: no trip
+            got, conn = run(["R0", "R1", "R2"], [])
+            assert got == 3, got
+            assert [r[0] for r in conn.execute("SELECT attempts FROM embeds ORDER BY shortcode")] == [2, 2, 2]
+            conn.close()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["REELS_DB"] = os.path.join(tmp, "b.db")
+            # a retry neither counts nor ends a streak: N0, N1 unreadable, P0
+            # (a retry) unreadable, Q0 unreadable is the third that counts
+            got, conn = run(["P0"], ["N0", "N1", "Q0"])
+            assert isinstance(got, breaker.Blocked), got
+            assert conn.execute("SELECT 1 FROM embeds WHERE shortcode = 'Q0'").fetchone(), \
+                "the retry ended the streak or counted: Q0 should have been the one that tripped"
+            conn.close()
+        with tempfile.TemporaryDirectory() as tmp:
+            os.environ["REELS_DB"] = os.path.join(tmp, "c.db")
+            # any readable answer, a retry's included, still ends a streak:
+            # N0, N1 unreadable, O0 (a retry) readable, Q0 unreadable
+            got, conn = run(["O0"], ["N0", "N1", "Q0"])
+            assert got == 4, got
+            conn.close()
+    finally:
+        embeds.EMBEDS_PER_DAY = saved
+
+
+def test_load_published_is_empty_without_an_index() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        missing = os.path.join(tmp, "nope.json")
+        with contextlib.redirect_stderr(io.StringIO()):
+            assert cli.load_published(missing) == frozenset()
+        path = os.path.join(tmp, "places.json")
+        with open(path, "w") as fh:
+            json.dump([{"clips": [{"url": "https://www.instagram.com/reel/ABC/"}]}], fh)
+        assert cli.load_published(path) == frozenset({"ABC"})
+        # parses, but is not an index: a note and nothing, not a crash
+        for wrong in ({"places": 5}, 7, [3], {"places": [{"clips": 4}]}):
+            with open(path, "w") as fh:
+                json.dump(wrong, fh)
+            with contextlib.redirect_stderr(io.StringIO()):
+                assert cli.load_published(path) == frozenset(), wrong
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

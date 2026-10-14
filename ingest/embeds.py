@@ -105,3 +105,60 @@ def checked_today(conn, now: datetime | None = None) -> int:
     return conn.execute(
         "SELECT COUNT(*) FROM embeds WHERE checked_at >= ? AND checked_at < ?",
         (lo, hi)).fetchone()[0]
+
+
+def check(page, sc: str) -> str:
+    """Load one reel's embed in the anonymous browser and classify the
+    response's own HTML. Raises Blocked on a login wall, a challenge or a
+    429, as a reel page does; anything else that goes wrong is "unknown"."""
+    # Checked per page, as fetch_reel does: a login can happen mid-bout.
+    reelpage.ensure_logged_out(page.context)
+    try:
+        resp = page.goto(EMBED_URL.format(sc), wait_until="domcontentloaded")
+    except Exception:
+        return "unknown"
+    status = resp.status if resp else None
+    path = urlparse(page.url).path
+    if status == 429 or "/challenge" in path or path.startswith("/accounts/login"):
+        raise Blocked(f"embed page for {sc}: {page.url} (HTTP {status})", "anon")
+    try:
+        return classify_embed(resp.text() if resp else "")
+    except Exception:
+        return "unknown"
+
+
+def check_some(conn, published: frozenset, n: int, now_iso, say,
+               browser=None, sleep=time.sleep) -> int:
+    """Check up to `n` embeds (fewer once today's EMBEDS_PER_DAY is spent) in
+    one anonymous-browser sitting, paced like reel pages (BATCH_SLEEP_MIN/MAX).
+    Returns how many pages were loaded. Raises Blocked as fetch_urls does:
+    straight from a wall, or after UNKNOWN_STREAK_TO_TRIP unreadable pages in
+    a row. `browser` and `sleep` are for tests."""
+    n = min(n, EMBEDS_PER_DAY - checked_today(conn))
+    batch = todo(conn, published, datetime.now(timezone.utc), n)
+    if not batch:
+        return 0
+    lo = float(os.environ.get("BATCH_SLEEP_MIN", "3"))
+    hi = float(os.environ.get("BATCH_SLEEP_MAX", "5"))
+    # A reel whose embed already came back unreadable failing again says
+    # nothing about the session (as in fetch_urls: persistently unreadable
+    # pages stopped two runs in a row as a false "block", 2026-10-11, -12), and
+    # todo offers such a reel next to the never-checked ones. Such a retry
+    # neither counts toward a streak nor ends one; any readable answer ends it.
+    retries = {r[0] for r in conn.execute(
+        "SELECT shortcode FROM embeds WHERE state = 'unknown'")}.intersection(batch)
+    unknown = 0
+    with (browser or reelpage.anon_page)() as page:
+        for i, sc in enumerate(batch):
+            if i:
+                sleep(pace.jitter(lo, hi))
+            state = check(page, sc)
+            record(conn, sc, state, now_iso())
+            say(f"   embed {sc}: {state}")
+            if state != "unknown":
+                unknown = 0
+            elif sc not in retries:
+                unknown += 1
+            if unknown >= UNKNOWN_STREAK_TO_TRIP:
+                raise Blocked(f"{unknown} embed pages in a row came back unreadable", "anon")
+    return len(batch)
