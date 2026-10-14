@@ -28,7 +28,7 @@ cd "$(dirname "$0")" || exit 0
 # pull of the live checkout meanwhile would otherwise derail the running copy.
 # See publish.sh.
 main() {
-SITE="${SITE:?SITE is the site checkout}"
+[ -n "${SITE:-}" ] || { echo "site: photos: SITE is not set -- skipped"; return 0; }
 MODE="${1:-}"
 case "$MODE" in
   up) FLAG="" ;;

@@ -331,6 +331,18 @@ def test_editing_the_script_while_it_runs_does_not_derail_it() -> None:
         assert p.stdout == "site: photos (up): uploaded 3, deleted 1; public prefix x\n", (p.stdout, p.stderr)
 
 
+def test_an_unset_site_is_a_skip_not_a_failure() -> None:
+    # "never fails the publish", also from a hand call: SITE unset or empty exits 0, saying why
+    with tempfile.TemporaryDirectory() as tmp:
+        for setting in ({"SITE": None}, {"SITE": ""}):
+            for mode in ("up", "prune"):
+                env = {k: v for k, v in os.environ.items() if k != "SITE"}
+                env.update({k: v for k, v in setting.items() if v is not None}, ENV_FILE=str(Path(tmp) / "env"))
+                p = subprocess.run([str(HERE / "site-photos.sh"), mode], env=env, capture_output=True, text=True, timeout=60)
+                assert p.returncode == 0 and p.stderr == "", (setting, mode, p.returncode, p.stdout, p.stderr)
+                assert p.stdout == "site: photos: SITE is not set -- skipped\n", (setting, mode, p.stdout)
+
+
 def test_an_unknown_mode_is_harmless() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p, mark = run(tmp, CFG, "wipe")
