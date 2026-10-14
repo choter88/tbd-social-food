@@ -11,6 +11,11 @@ partnership flag and the co-author list are in the JSON and not on the
 grid. Why the loose field matching in walk(): Instagram has renamed these
 fields before (shortcode -> code, taken_at_timestamp -> taken_at) and will
 again; matching on "a dict with a caption and a code" survives that.
+The page also fetches other accounts' posts -- ads, suggested posts, the
+preloaded feed -- in the same kind of JSON, so own_posts() keeps only the
+profile's: owned by it, or co-authored with it. A node with no owner field
+at all is kept, so a renamed owner field degrades to the old behaviour
+instead of emptying every profile.
 
 This is the only discovery stage that talks to Instagram. It is paced,
 resumable per handle, runs only in person hours, and on a login wall or
@@ -36,20 +41,54 @@ IDLE_ROUNDS = 6
 WAKE, BED = 7.0, 18.0
 
 
-def walk(obj, user: dict, posts: dict) -> None:
+def walk(obj, user: dict, posts: dict, handle: str | None = None) -> None:
     """Pull the profile's user record and every post node out of any JSON
-    shape. First user record wins; posts key on shortcode."""
+    shape. The user record whose username is `handle` wins, else the first
+    seen; posts key on shortcode, whoever owns them (own_posts() sorts that
+    out once the user record is known)."""
     if isinstance(obj, dict):
-        if "biography" in obj and "username" in obj and not user:
+        if "biography" in obj and "username" in obj and (
+                not user or (handle and _lower(obj["username"]) == handle.lower()
+                             and _lower(user.get("username")) != handle.lower())):
+            user.clear()
             user.update(obj)
         code = obj.get("code") or obj.get("shortcode")
         if isinstance(code, str) and ("caption" in obj or "edge_media_to_caption" in obj):
             posts.setdefault(code, obj)
         for v in obj.values():
-            walk(v, user, posts)
+            walk(v, user, posts, handle)
     elif isinstance(obj, list):
         for v in obj:
-            walk(v, user, posts)
+            walk(v, user, posts, handle)
+
+
+def _lower(v) -> str | None:
+    return v.lower() if isinstance(v, str) else None
+
+
+def _ids(d: dict) -> set[str]:
+    return {str(d[k]) for k in ("pk", "id", "pk_id") if d.get(k)}
+
+
+def owned_by(node: dict, names: set[str], ids: set[str]) -> bool:
+    """Is this post node the profile's? Owner (graphql `owner`, v1 `user`)
+    matched by username or id, or the profile among its co-authors. A node
+    carrying no owner info at all counts as the profile's."""
+    owner = next((o for o in (node.get("owner"), node.get("user"))
+                  if isinstance(o, dict) and (o.get("username") or _ids(o))), None)
+    if owner is None:
+        return True
+    if _lower(owner.get("username")) in names or _ids(owner) & ids:
+        return True
+    return any(isinstance(u, dict) and _lower(u.get("username")) in names
+               for u in node.get("coauthor_producers") or [])
+
+
+def own_posts(posts: dict, handle: str, user: dict) -> dict:
+    """The subset of walk()'s posts that belong to the profile."""
+    names = {n for n in (handle.lower(), _lower(user.get("username"))) if n}
+    ids = _ids(user)
+    return {c: n for c, n in posts.items() if owned_by(n, names, ids)}
 
 
 def _caption(node: dict) -> str:
@@ -91,6 +130,17 @@ def user_record(user: dict) -> dict:
     }
 
 
+def profile_record(handle: str, user: dict, posts: dict) -> dict:
+    """What fetch_profile stores: the user record plus the profile's own
+    posts, newest first, at most POSTS_WANTED."""
+    rec = user_record(user)
+    rec["username"] = rec["username"] or handle
+    mine = own_posts(posts, handle, user)
+    newest_first = sorted(mine.items(), key=lambda kv: _taken_at(kv[1]), reverse=True)
+    rec["posts"] = [post_record(c, n) for c, n in newest_first][:POSTS_WANTED]
+    return rec
+
+
 def fetch_profile(page, handle: str, wait: int) -> dict:
     """Load one profile and capture what the page fetches for itself."""
     pending = []
@@ -107,7 +157,7 @@ def fetch_profile(page, handle: str, wait: int) -> dict:
         while pending:
             r = pending.pop()
             try:
-                walk(r.json(), user, posts)
+                walk(r.json(), user, posts, handle)
             except Exception:
                 pass  # not JSON, or not ours
 
@@ -126,13 +176,15 @@ def fetch_profile(page, handle: str, wait: int) -> dict:
         box = page.viewport_size or {"width": 1280, "height": 720}
         page.mouse.move(box["width"] / 2, box["height"] / 2)
         idle = 0
-        while len(posts) < POSTS_WANTED and idle < IDLE_ROUNDS:
-            before = len(posts)
+        mine = len(own_posts(posts, handle, user))
+        while mine < POSTS_WANTED and idle < IDLE_ROUNDS:
+            before = mine
             page.mouse.wheel(0, random.uniform(1200, 1900))
             page.wait_for_timeout(pace.jitter(1.2, 2.5) * 1000)
             drain()
-            idle = idle + 1 if len(posts) == before else 0
-            print(f"\r@{handle}: {len(posts)} posts", end="", file=sys.stderr)
+            mine = len(own_posts(posts, handle, user))
+            idle = idle + 1 if mine == before else 0
+            print(f"\r@{handle}: {mine} posts", end="", file=sys.stderr)
         if not user:
             # No user JSON seen (shape changed again?): the page's own meta
             # tags still carry the avatar and a one-line bio.
@@ -143,10 +195,7 @@ def fetch_profile(page, handle: str, wait: int) -> dict:
                                            .first.get_attribute("content")}
     finally:
         page.remove_listener("response", on_response)
-    rec = user_record(user)
-    rec["username"] = rec["username"] or handle
-    newest_first = sorted(posts.items(), key=lambda kv: _taken_at(kv[1]), reverse=True)
-    rec["posts"] = [post_record(c, n) for c, n in newest_first][:POSTS_WANTED]
+    rec = profile_record(handle, user, posts)
     print(f"\r@{handle}: {len(rec['posts'])} posts, {rec['followers']} followers",
           file=sys.stderr)
     return rec
