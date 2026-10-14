@@ -304,9 +304,11 @@ the sync of `media/frames/` into the site checkout waits for the switch.)
 
 Each call skips, and says so in `scheduled.log`, without the key in `.env`,
 without the manifest, or when the site checkout's `upload_frames.py` does not
-pass its `--selftest`. Neither call can fail the publish, and neither can hold
-it up: each is stopped after `PHOTOS_TIMEOUT` seconds (default 900; the load's
-`LOAD_TIMEOUT` defaults to 300) and the next night's run picks up what is left.
+pass its `--selftest` (one that has not finished after `PHOTOS_SELFTEST_TIMEOUT`
+seconds, default 60, counts as not passing). Neither call can fail the publish,
+and neither can hold it up: each is stopped after `PHOTOS_TIMEOUT` seconds
+(default 900; the load's `LOAD_TIMEOUT` defaults to 300) and the next night's run
+picks up what is left.
 A photo that is missing hides its own thumbnail.
 
 Until the manifest exists the nightly skips the upload, but the manifest exists

@@ -11,9 +11,11 @@
 # Never fails the publish: a photo that is not there hides its own thumbnail.
 # Nor holds it up: the uploader is stopped after PHOTOS_TIMEOUT seconds
 # (default 900; the load's LOAD_TIMEOUT defaults to 300), and the next run
-# resumes where its manifest stands. The first upload (tens of thousands of
-# photos) is run by hand, FRAMES_RUNBOOK.md section 5, and the uploader creates
-# the manifest before it sends the first photo; until that exists this skips.
+# resumes where its manifest stands. Its --selftest check gets
+# PHOTOS_SELFTEST_TIMEOUT (default 60); one that times out counts as failed.
+# The first upload (tens of thousands of photos) is run by hand,
+# FRAMES_RUNBOOK.md section 5, and the uploader creates the manifest before it
+# sends the first photo; until that exists this skips.
 # So an interrupted first upload leaves a manifest, and the nightly then
 # carries on with it, up to PHOTOS_TIMEOUT per call: rerun it the same day.
 #
@@ -34,6 +36,13 @@ case "$MODE" in
   *) echo "usage: SITE=<site checkout> $0 up|prune" >&2; return 0 ;;
 esac
 ENV_FILE="${ENV_FILE:-.env}"
+# Seconds each site uploader call may run, and the --selftest gate before it (no
+# network, so it takes well under a second; the limit only bounds a hang).
+LIMIT="${PHOTOS_TIMEOUT:-900}"
+CHECK_LIMIT="${PHOTOS_SELFTEST_TIMEOUT:-60}"
+# perl's alarm survives the exec and ends the program with SIGALRM (status 142);
+# the failed-exec guard keeps a missing python3 from passing as a success.
+ALARM='alarm shift; exec @ARGV or do { print STDERR "$ARGV[0]: $!\n"; exit 127 }'
 val() { .venv/bin/python -c "import sys; from dotenv import dotenv_values as d; print(d(sys.argv[1]).get(sys.argv[2]) or '')" "$ENV_FILE" "$1"; }
 SB=$(val SUPABASE_URL); SK=$(val SUPABASE_SERVICE_KEY)
 if [ -z "$SB" ] || [ -z "$SK" ]; then
@@ -49,24 +58,25 @@ fi
 # uploader that ignores --prune and sends every src/frames/*.jpg, held takes
 # included, to a public bucket. The new one answers --selftest (no network,
 # exit 0 and the line below); the old one does not. The key stays out of that
-# call: a script that has not shown it is the right one never gets it.
-CHECK=$(cd "$SITE" && env -u SUPABASE_SERVICE_KEY -u SUPABASE_URL python3 supabase/upload_frames.py --selftest 2>&1)
+# call: a script that has not shown it is the right one never gets it. It runs
+# while the publish lock is held, twice a night, so it is bounded too: one that
+# does not finish counts as one that failed.
+CHECK=$(cd "$SITE" && env -u SUPABASE_SERVICE_KEY -u SUPABASE_URL \
+    /usr/bin/perl -e "$ALARM" "$CHECK_LIMIT" python3 supabase/upload_frames.py --selftest 2>&1)
 CRC=$?
 case "$CRC:$CHECK" in
   0:*"upload_frames self-check OK"*) ;;
+  142:*) echo "site: photos ($MODE): the site's supabase/upload_frames.py --selftest timed out after ${CHECK_LIMIT}s; treated as failed, so it is not run -- skipped"
+     return 0 ;;
   *) echo "site: photos ($MODE): the site's supabase/upload_frames.py did not pass --selftest (last line: ${CHECK##*$'\n'}); an older one would upload held photos too -- skipped"
      return 0 ;;
 esac
 LOG="$SITE.photos.log"
 # The uploader's own limit is 60 s per request, so a network that stalls (the
 # load hung 14 and 18 hours on 2026-10-01/02) would hold the publish lock for
-# minutes to hours. perl's alarm survives the exec and ends the uploader with
-# SIGALRM (status 142); the failed-exec guard keeps a missing python3 from
-# passing as a success.
-LIMIT="${PHOTOS_TIMEOUT:-900}"
+# minutes to hours: LIMIT ends it.
 ( cd "$SITE" && SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" \
-    /usr/bin/perl -e 'alarm shift; exec @ARGV or do { print STDERR "$ARGV[0]: $!\n"; exit 127 }' \
-    "$LIMIT" python3 supabase/upload_frames.py $FLAG ) > "$LOG" 2>&1
+    /usr/bin/perl -e "$ALARM" "$LIMIT" python3 supabase/upload_frames.py $FLAG ) > "$LOG" 2>&1
 RC=$?
 if [ "$RC" = 0 ]; then
   echo "site: photos ($MODE): $(tail -1 "$LOG")"

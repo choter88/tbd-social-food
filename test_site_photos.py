@@ -13,10 +13,13 @@ CFG = ["SUPABASE_URL=https://x.supabase.co", f"SUPABASE_SERVICE_KEY={KEY}"]
 # stands in for the site repo's supabase/upload_frames.py: records how it was called.
 # STUB_SELFTEST picks what --selftest does: ok (the manifest-aware uploader), noline (exits 0
 # without the line), badexit (the line, then exit 1), old (the stamp-based uploader that
-# ignores every flag, and uploads when it has the key)
+# ignores every flag, and uploads when it has the key), slow (ok, after STUB_SELFTEST_HANG seconds)
 STUB = '''import os, sys, time
 mode = os.environ.get("STUB_SELFTEST", "ok")
 if "--selftest" in sys.argv and mode != "old":
+    if mode == "slow":
+        open(os.environ["MARK"] + ".selftest.pid", "w").write(str(os.getpid()))
+        time.sleep(int(os.environ["STUB_SELFTEST_HANG"]))
     print("nothing to check" if mode == "noline" else "upload_frames self-check OK")
     sys.exit(1 if mode == "badexit" else 0)
 if mode == "old" and not (os.environ.get("SUPABASE_URL") and os.environ.get("SUPABASE_SERVICE_KEY")):
@@ -93,6 +96,13 @@ def test_the_readme_names_the_secrets_and_the_photo_log() -> None:
         assert needle in readme, needle
 
 
+def test_both_time_limits_are_documented() -> None:
+    assert "PHOTOS_TIMEOUT" in (HERE / ".env.example").read_text()
+    assert "PHOTOS_SELFTEST_TIMEOUT" in (HERE / ".env.example").read_text()
+    for name in ("FRAMES_RUNBOOK.md", "site-photos.sh"):
+        assert "PHOTOS_SELFTEST_TIMEOUT" in (HERE / name).read_text(), name
+
+
 def test_the_docs_do_not_send_the_reader_to_a_plan_that_is_on_a_branch() -> None:
     for name in ("FRAMES_RUNBOOK.md", "site-photos.sh", "README.md", ".env.example"):
         assert "dish-photos-web" not in (HERE / name).read_text(), name
@@ -113,6 +123,37 @@ def test_a_site_checkout_with_the_old_uploader_is_not_run() -> None:
                 assert KEY not in p.stdout + p.stderr, "the key is never printed"
 
 
+def _gone(pidfile: Path) -> bool:
+    try:
+        os.kill(int(pidfile.read_text()), 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def test_a_selftest_that_hangs_is_stopped_and_the_uploader_skipped() -> None:
+    # the --selftest gate runs while the publish lock is held, twice a night: it is bounded like
+    # the upload (PHOTOS_SELFTEST_TIMEOUT, default 60), and a timeout counts as a failed self-test
+    with tempfile.TemporaryDirectory() as tmp:
+        for mode in ("up", "prune"):
+            t0 = time.time()
+            p, mark = run(tmp, CFG, mode, STUB_SELFTEST="slow", STUB_SELFTEST_HANG="8", PHOTOS_SELFTEST_TIMEOUT="1",
+                          SUPABASE_URL="https://x.supabase.co", SUPABASE_SERVICE_KEY=KEY)
+            assert time.time() - t0 < 6, f"the bound did not stop the self-test ({mode})"
+            assert p.returncode == 0 and mark is None, (mode, p.stdout, p.stderr, mark)
+            assert f"site: photos ({mode}):" in p.stdout and "--selftest" in p.stdout \
+                and "timed out after 1s" in p.stdout and "skipped" in p.stdout, (mode, p.stdout)
+            assert KEY not in p.stdout + p.stderr, "the key is never printed"
+            assert _gone(Path(tmp) / "mark.selftest.pid"), "the self-test is still running"
+
+
+def test_a_slow_selftest_within_the_limit_still_lets_the_uploader_run() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        p, mark = run(tmp, CFG, "up", STUB_SELFTEST="slow", STUB_SELFTEST_HANG="1")      # the default limit
+        assert p.returncode == 0 and mark == "|https://x.supabase.co|key", (p.stdout, p.stderr, mark)
+        assert "uploaded 3, deleted 1" in p.stdout, p.stdout
+
+
 def test_a_failed_upload_does_not_fail_the_publish() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p, _ = run(tmp, CFG, "up", STUB_EXIT="1")
@@ -125,12 +166,7 @@ def test_a_stalled_upload_is_stopped_and_does_not_fail_the_publish() -> None:
         p, _ = run(tmp, CFG, "up", STUB_HANG="20", PHOTOS_TIMEOUT="1")
         assert time.time() - t0 < 15, "the bound did not stop the uploader"
         assert p.returncode == 0 and "site: photos (up): stopped after 1s" in p.stdout, p.stdout
-        pid = int((Path(tmp) / "mark.pid").read_text())
-        try:
-            os.kill(pid, 0)
-            raise AssertionError("the uploader is still running")
-        except ProcessLookupError:
-            pass
+        assert _gone(Path(tmp) / "mark.pid"), "the uploader is still running"
 
 
 def test_an_uploader_that_cannot_start_is_not_reported_as_done() -> None:
