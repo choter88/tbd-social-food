@@ -253,7 +253,7 @@ def test_database_stores_both_languages() -> None:
                 conn = db.connect()
                 for table, cols in NEW.items():
                     assert cols <= _columns(conn, table), table
-                assert conn.execute("PRAGMA user_version").fetchone()[0] == 14
+                assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
                 conn.close()
         finally:
             del os.environ["REELS_DB"]
