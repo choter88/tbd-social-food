@@ -265,7 +265,7 @@ def test_the_runbook_says_how_to_turn_it_off_and_what_it_costs() -> None:
     text = (HERE / "FRAMES_RUNBOOK.md").read_text()
     assert "## 5. Publish" in text, "site-photos.sh and the README point at section 5"
     off = text.split("### Turning it off", 1)[1].split("\n## ", 1)[0]
-    for needle in ("SUPABASE_SERVICE_KEY", ".env", "skipped", "FRAMES_URL", "revert", "bucket", "pruned", "dashboard"):
+    for needle in ("SUPABASE_SERVICE_KEY", ".env", "skipped", "dish-photos-page", "revert", "bucket", "pruned", "dashboard"):
         assert needle in off, (needle, off)
     cost = _first_upload_section().split("**What it costs", 1)[1].split("\n1. **", 1)[0]
     for needle in ("2.2 GB", "storage", "egress", "44x78", "35 KB"):

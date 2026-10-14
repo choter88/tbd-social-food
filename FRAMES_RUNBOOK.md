@@ -325,8 +325,11 @@ by hand the same day.
 Remove `SUPABASE_SERVICE_KEY` from `.env` (or from the file `ENV_FILE` names) to
 stop the uploads and the prunes: every nightly call then logs `skipped` in
 `scheduled.log` and sends nothing. That does not stop the page drawing the photos.
-They stop being drawn only when the site page stops using them: blank `FRAMES_URL`
-in the site build, or revert the page change. And the objects already in the
+They stop being drawn only when the site page stops using them, which means reverting
+the page change (the site repo's `dish-photos-page` PR): there is no switch for
+it, because the photo address comes from the same backend settings (`SUPABASE_URL`
+and the anon key in the site build) that serve the search and the places, so blanking
+them would turn all of that off. And the objects already in the
 bucket stay, public, until they are pruned (a later `--prune`) or deleted by hand
 in the Supabase dashboard (Storage, the `dish` bucket). While the key is
 out nothing is taken down either: a creator who asks to come down stays in the
