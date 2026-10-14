@@ -110,10 +110,11 @@ done < "$TMP/creators.txt" > "$SITE/src/creators.txt"
 rm -rf "$TMP"
 [ -n "$HELD" ] && echo "site: held back until they have a logo:$HELD"
 # The picked dish frames, for supabase/upload_frames.py to push to storage.
-# Gated on the same switch as the frames pass, so "frames off" means
-# nothing about them moves either. Hard links, not copies (--link-dest is
-# the source itself): the two trees are on one disk that is nearly full,
-# and a second copy of every frame would cost ~3 GB for nothing.
+# Synced only with the frames pass; the upload and the takedown below do not
+# depend on it (with it off they work from the src/frames the last run left).
+# Hard links, not copies (--link-dest is the source itself): the two trees are
+# on one disk that is nearly full, and a second copy of every frame would
+# cost ~3 GB for nothing.
 if [ "${RUN_FRAMES:-0}" = "1" ] && [ -d media/frames ]; then
   mkdir -p "$SITE/src/frames"
   rsync -a --delete --link-dest="$PWD/media/frames" media/frames/ "$SITE/src/frames/"
@@ -156,6 +157,16 @@ echo "site: $VERDICT"
 if [ -z "$(git -C "$SITE" status --porcelain)" ]; then
   echo "site: nothing new to publish"; return 0
 fi
+
+# The dish photos this build points at (site-photos.sh). Not gated on
+# RUN_FRAMES, the switch for the paid frames pass: with it off the build still
+# publishes img, so photos keep being served and a takedown must still come
+# down. The script skips itself without the key or the first upload. New ones
+# go up BEFORE the Supabase load below, so no published row it writes points at
+# a photo that is not there yet; the ones nothing publishes any more come down
+# AFTER it, once no published row does.
+SITE="$SITE" ./site-photos.sh up
+
 # 6. Load the cards into Supabase first. Since 2026-09-25 a build with
 # backend config does not ship card text (quotes, dishes, prices): the page
 # asks Postgres per place (place_get). A pushed index whose places are not
@@ -208,6 +219,8 @@ if grep -q "supabase\.co" "$SITE/site/app.js"; then
   fi
   echo "site: Supabase loaded ($(grep -oE '[0-9]+ places, [0-9]+ clips' "$SITE.seed.log" | head -1); $(grep -oE '[0-9]+ places loaded into place_cards' "$SITE.seed.log" | sed 's/ places loaded into place_cards/ cards/'))"
 fi
+
+SITE="$SITE" ./site-photos.sh prune
 
 git -C "$SITE" add -A
 if ! git -C "$SITE" commit -q -m "data: nightly refresh $(date +%F)

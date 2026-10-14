@@ -760,7 +760,17 @@ pushes it to GitHub's `main`:
 4. Opens `site/demo.html#selftest` in headless Chromium, served over HTTP
    as Replit serves it (`ingest site-selftest`); nothing goes further unless
    it passes.
-5. Loads the card text into Supabase. Since 2026-09-25 the live page does
+5. Uploads the dish photos the build points at that are new
+   (`site-photos.sh up`), so no published row the load writes points at a
+   photo that is not in the bucket yet. Not tied to `RUN_FRAMES` (the paid
+   frames pass): with it off the build still publishes the photos it has, so
+   they still go up and come down. Needs `SUPABASE_URL` and
+   `SUPABASE_SERVICE_KEY` in `.env` and the first upload done by hand
+   (FRAMES_RUNBOOK.md, section 5); without either, or while the site checkout
+   still has the old uploader (it must pass its own `--selftest`), it says so
+   and moves on. Taking the key out of `.env` is also how to switch the photos
+   off (FRAMES_RUNBOOK.md, "Turning it off").
+6. Loads the card text into Supabase. Since 2026-09-25 the live page does
    not ship quotes, dishes and prices; it asks Postgres per place
    (`place_get`), so a pushed place that is not loaded would appear without
    them. The site repo's own loader writes the load as **one transaction**
@@ -769,9 +779,13 @@ pushes it to GitHub's `main`:
    across it. Needs `SUPABASE_DB_URL` in `.env` (Supabase dashboard ->
    Connect -> Session pooler URI) and `brew install libpq`. **No load, no
    push.**
-6. Commits and pushes. Any failure leaves GitHub as it was and says why in
+7. Takes down the photos nothing publishes any more (`site-photos.sh prune`),
+   now that no published row points at them. Also whatever `RUN_FRAMES` says:
+   a creator who asked to come down must come down.
+8. Commits and pushes. Any failure leaves GitHub as it was and says why in
    `scheduled.log`; the build's output is in `../nomnom-publish.build.log`,
-   the load's in `../nomnom-publish.seed.log`.
+   the load's in `../nomnom-publish.seed.log`, the photo uploader's in
+   `../nomnom-publish.photos.log` (the `prune` call overwrites `up`'s).
 
 **What is left for you: in Replit, open the Git pane, Pull, then Publish.**
 It works from any browser, including a phone. Pull first: publishing
@@ -805,8 +819,21 @@ one: `export_db.py` reads it without complaint and quietly publishes a
 smaller dataset.
 
 Deliberately not automated: Replit's Publish (a person should look before a
-public page changes). Loading Supabase is automated (step 5), which does put
-a database credential on this machine -- in `.env`, never committed.
+public page changes). Loading Supabase (step 6) and uploading the dish photos
+(steps 5 and 7) are automated, which does put two Supabase secrets on this
+machine, in `.env`, never committed:
+
+- `SUPABASE_DB_URL`, the load's database login (`postgresql://...`);
+- `SUPABASE_SERVICE_KEY`, the Storage `service_role` key. It bypasses
+  row-level security and can delete the whole `dish` bucket, not just upload.
+
+Every `ingest` command loads `.env`, so both sit in the environment of every
+ingest process and of the yt-dlp, ffmpeg, whisper and browser children it
+starts. If you would rather no ingest process sees the service key,
+`site-photos.sh` reads `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` from the file
+named by `ENV_FILE` (default `.env`): put those two lines in a separate file
+(`chmod 600`), set `ENV_FILE` to its full path in the publish job's environment
+(`com.reelingest.publish.plist`), and take the key out of `.env`.
 
 ## Moving to another machine
 

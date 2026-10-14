@@ -105,21 +105,235 @@ the site.
 ## 5. Publish
 
 The ingest side writes the frame path and confidence onto each dish in
-`demo.json` (`frame`, `frame_conf`). **The site side is not on the site
-repo's main yet**: `FRAME_MIN` and the dish `img` field live on its
-`dish-frames` branch (100e97a73). Until that merges, frames are produced and
-synced but not shown.
+`demo.json` (`frame`, `frame_conf`). The site repo's build keeps the picks that
+clear `FRAME_MIN` (`src/export_db.py`, 0.5) as each dish's `img`, never on a held
+place, and the page shows them on the What to order rows.
 
-Then, wherever the Supabase service key lives (NOT on a laptop):
+The photos reach the public `dish` bucket through the site repo's
+`supabase/upload_frames.py`, run from the publish checkout
+(`/Users/choclaw/nomnom-publish`). It uploads exactly the photos the build
+publishes (read from `src/pipeline/work/places-geocoded.json`, where a held place
+has none) and, with `--prune`, takes down the rest. Two things to know about it:
 
-```bash
-psql "$SUPABASE_DB_URL" -f supabase/schema.sql     # dishes.img + the `dish` bucket
-psql "$SUPABASE_DB_URL" -f supabase/serve.sql      # place_json returns img
-SUPABASE_URL=... SUPABASE_SERVICE_KEY=... python3 supabase/upload_frames.py
-```
+- **The manifest**, `supabase/.frames-uploaded.json` (photo key -> the file's
+  mtime when it went up), is the only record of what is in the bucket. A photo is
+  entered in it at mtime 0 *before* it is sent and at the file's mtime once the
+  server confirms it, so a run that is killed mid-upload leaves nothing in the
+  bucket that `--prune` cannot take down, and the next run sends the unconfirmed
+  ones again. An unreadable manifest stops every run, and `--prune` refuses to run
+  without one (the first upload runs without it). `--reconcile` needs no manifest:
+  it lists the bucket, deletes every object the build does not publish and
+  rewrites the manifest to list every published object left. Use it when the
+  manifest is lost, or to clear what an older uploader put up from `src/frames/`
+  (held takes included); `--reconcile --dry-run` only counts. Neither `--prune`
+  nor `--reconcile` deletes more than a fifth of the bucket in one run without
+  `--force-prune`.
+- **One run at a time.** A lock beside the manifest makes a second run exit 1
+  ("another upload_frames run is in progress") and do nothing, so the nightly
+  cannot overlap a slow hand upload and drop its photos from the manifest.
 
-`upload_frames.py` is incremental against `src/frames/.uploaded` and safe to
-rerun; a failure leaves the stamp alone so the next run retries.
+### First upload, by hand
+
+About 64,000 photos, 2.2 GB, an hour or less. It needs the service key, so run it
+on the mini, never a laptop. Every command is typed in a Terminal on the mini,
+steps 2 to 9 in one shell (they share `$SB`, `$SK` and `$DB`). Before you start:
+
+- the open decisions are made: the storage plan (2.2 GB is over the 1 GB the free
+  plan is believed to include: check Supabase's Billing / Usage) and `FRAME_MIN`;
+- the site's photo work is merged on the site repo's `main` (the build attaching
+  `img`, the manifest-aware `upload_frames.py`) and one nightly publish has run
+  since, which puts it in the publish checkout;
+- `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` (the `service_role` key: Project
+  Settings, API) are in `/Users/choclaw/tbd-social-food/.env`, typed there by
+  hand: no script or agent should ever type or print the key.
+
+**What it costs.** Two meters run, storage and egress. Storage is about 2.2 GB for
+the ~64-65k photos (~35 KB each), which is over the 1 GB the free plan is believed
+to include (the first decision above). Egress grows with the page's traffic, not
+with the bucket: every thumbnail on the page is 44x78 pixels but downloads the
+whole ~35 KB JPEG, so each place a visitor opens pulls 35 KB per dish. Look at
+Billing / Usage for both before the first upload and again after the page has
+been using the photos for a week.
+
+1. **Pick the moment.** Run it when nothing is publishing and it can finish well
+   before 19:30; the nightly resets and cleans the publish checkout this reads.
+
+   ```bash
+   ls /tmp/reel-publish.lock        # must find nothing: if it finds the lock, wait
+   ```
+
+2. **Load the three settings into this shell** (nothing is printed), then go to
+   the publish checkout:
+
+   ```bash
+   cd /Users/choclaw/tbd-social-food
+   SB=$(.venv/bin/python -c "from dotenv import dotenv_values as d; print(d('.env').get('SUPABASE_URL') or '')")
+   SK=$(.venv/bin/python -c "from dotenv import dotenv_values as d; print(d('.env').get('SUPABASE_SERVICE_KEY') or '')")
+   DB=$(.venv/bin/python -c "from dotenv import dotenv_values as d; print(d('.env').get('SUPABASE_DB_URL') or '')")
+   [ -n "$SB" ] && [ -n "$SK" ] && [ -n "$DB" ] && echo 'all three set'
+   cd /Users/choclaw/nomnom-publish
+   ```
+
+3. **Check that the checkout has the new uploader**, in
+   `/Users/choclaw/nomnom-publish`:
+
+   ```bash
+   env -u SUPABASE_SERVICE_KEY -u SUPABASE_URL python3 supabase/upload_frames.py --selftest
+   ```
+
+   It must exit 0 and print `upload_frames self-check OK`. Anything else means
+   the checkout still has the old stamp-based uploader, which ignores `--prune`
+   and sends every `src/frames/*.jpg`, held takes included, to a public bucket:
+   stop, and wait for a nightly after the site's photo work has merged. (This is
+   the same check `site-photos.sh` makes before it runs the uploader.)
+
+4. **Check that the build and the database both have photos**, in the same
+   directory:
+
+   ```bash
+   python3 - <<'PY'
+   import json
+   ps = json.load(open('src/pipeline/work/places-geocoded.json'))
+   print(len({d['img'] for p in ps if not p.get('held') for c in p['clips'] for d in c['ds'] if d.get('img')}), 'distinct published photos')
+   PY
+   /opt/homebrew/opt/libpq/bin/psql "$DB" -Atc "select count(*) filter (where img is not null), count(*) from dishes"
+   ```
+
+   Expected: a count in the tens of thousands, then `<n>|<total>` with `n`
+   greater than 0. Zero in either means the photo work has not reached a nightly
+   build yet: stop.
+
+5. **Probe the bucket**, in the same directory:
+
+   ```bash
+   SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py --probe
+   ```
+
+   Expected: `probe OK: uploaded, served publicly, deleted (now HTTP 400)`; a 404
+   in place of the 400 is just as good. If the upload itself fails with a 404,
+   the `dish` bucket is missing: apply the schema, then probe again. (This also
+   runs the nightly's load once; it is idempotent.)
+
+   ```bash
+   PATH="/opt/homebrew/opt/libpq/bin:$PATH" SUPABASE_DB_URL="$DB" python3 supabase/refresh_db.py --schema
+   ```
+
+6. **Look for strays in the bucket**, same directory. This lists the bucket and
+   shows what is in it that is not a published photo; it deletes nothing, takes no
+   lock and writes no manifest:
+
+   ```bash
+   SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py --reconcile --dry-run
+   ```
+
+   Why: the site's old stamp-based uploader (the one on the site repo's `main`
+   until the photo work merged) sent every `src/frames/*.jpg`, held takes and
+   below-threshold picks included, and nobody has checked whether it was ever run
+   against the production bucket. If it was, those objects are not in the new
+   manifest, `--prune` never sees them, and they stay public for good.
+
+   Expected on an empty bucket, 0 strays: `0 objects in the bucket: 0 published (0
+   of them not in the manifest), 0 not published`, then `dry run: nothing deleted,
+   manifest not rewritten`. The number to read is the last one in the first line,
+   `<s> not published`.
+
+   If `s` is more than 0, run it for real before the first upload:
+
+   ```bash
+   SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py --reconcile
+   ```
+
+   It deletes the strays and **creates the manifest**, which opens the nightly's
+   gate (see "Each night"), and it records every photo it keeps at mtime 0. The next
+   normal run therefore re-sends all of them: expected, about 2.2 GB. So run step 8
+   by hand right after, in the same sitting, and not through the nightly. (If either
+   run says `not deleting <s> of <b> objects in one run`, that is the guard against
+   a broken build: add `--force-prune` only if that many strays is what you expect.)
+
+7. **Dry run**, same directory. It reads the manifest if there is one, takes no
+   lock and sends nothing:
+
+   ```bash
+   SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py --dry-run
+   ```
+
+   Expected: `<n> published photos: <n> to upload (<n x 0.035> MB), 0 no longer
+   published (kept: no --prune), <m> with no file in src/frames`, then
+   `dry run: nothing sent`. `n` should match step 4's count and `m` be small (a
+   photo with no file here is not sent, and hides its own thumbnail on the page).
+   A large `m` means `src/frames` has not been synced: stop and look.
+
+8. **Upload**, same directory. No `--prune`: this is the first upload.
+
+   ```bash
+   caffeinate -i env SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py
+   ```
+
+   Expected: a progress line every 1,000 photos, then `uploaded <n>, deleted 0;
+   public prefix https://<id>.supabase.co/storage/v1/object/public/dish/`.
+   The manifest appears as soon as it starts (after step 6's `--reconcile` it is
+   already there): it lists every photo it is about to send, at mtime 0, before
+   the first one goes. **If it is interrupted, rerun the
+   same command by hand the same day.** It resumes: it sends what the manifest does
+   not show as confirmed and saves the manifest every 1,000 photos. The rest of
+   the story is under "Each night" below: left alone, the nightly would finish it.
+
+9. **Spot check one photo**, same directory:
+
+   ```bash
+   KEY=$(python3 -c "import json; print(next(iter(json.load(open('supabase/.frames-uploaded.json')))))")
+   curl -sI "$SB/storage/v1/object/public/dish/$KEY" | head -1
+   ```
+
+   Expected: `HTTP/2 200`. The site's page change that draws the photos should
+   merge only after this (a photo missing from the bucket hides its own
+   thumbnail, so merging earlier only wastes requests). The next nightly's
+   `scheduled.log` should then show `site: photos (up): uploaded <n>, deleted 0`
+   and `site: photos (prune): ...`; each night's output is in
+   `../nomnom-publish.photos.log` (the second call overwrites the first's).
+
+### Each night
+
+`site-publish.sh` runs `site-photos.sh up` before the Supabase load (new photos
+first, so no published row points at a photo that is not there yet) and
+`site-photos.sh prune` after it (takedowns come down once no published row
+points at them). Neither depends on `RUN_FRAMES=1`: that switch is the paid
+frames pass, and with it off the build still publishes the photos it has, so
+they still go up and a creator who asked to come down still comes down. (Only
+the sync of `media/frames/` into the site checkout waits for the switch.)
+
+Each call skips, and says so in `scheduled.log`, without the key in `.env`,
+without the manifest, or when the site checkout's `upload_frames.py` does not
+pass its `--selftest` (one that has not finished after `PHOTOS_SELFTEST_TIMEOUT`
+seconds, default 60, counts as not passing). Neither call can fail the publish,
+and neither can hold it up: each is stopped after `PHOTOS_TIMEOUT` seconds
+(default 900; the load's `LOAD_TIMEOUT` defaults to 300) and the next night's run
+picks up what is left.
+A photo that is missing hides its own thumbnail.
+
+Until the manifest exists the nightly skips the upload, but the manifest exists
+as soon as the first upload starts, or step 6's `--reconcile` has run. An
+interrupted hand run therefore opens the gate: the next nightly continues the
+bulk upload, in `up` and again in `prune`
+(each uploads what is missing), which can add up to 2 x `PHOTOS_TIMEOUT` to that
+night's publish. So run the first upload when `ls /tmp/reel-publish.lock` finds
+nothing and it can finish well before 19:30, and if it is interrupted, rerun it
+by hand the same day.
+
+### Turning it off
+
+Remove `SUPABASE_SERVICE_KEY` from `.env` (or from the file `ENV_FILE` names) to
+stop the uploads and the prunes: every nightly call then logs `skipped` in
+`scheduled.log` and sends nothing. That does not stop the page drawing the photos.
+They stop being drawn only when the site page stops using them, which means reverting
+the page change (the site repo's `dish-photos-page` PR): there is no switch for
+it, because the photo address comes from the same backend settings (`SUPABASE_URL`
+and the anon key in the site build) that serve the search and the places, so blanking
+them would turn all of that off. And the objects already in the
+bucket stay, public, until they are pruned (a later `--prune`) or deleted by hand
+in the Supabase dashboard (Storage, the `dish` bucket). While the key is
+out nothing is taken down either: a creator who asks to come down stays in the
+bucket until the key is back.
 
 ## 6. The archive, and deleting the videos
 
