@@ -136,7 +136,7 @@ has none) and, with `--prune`, takes down the rest. Two things to know about it:
 
 About 64,000 photos, 2.2 GB, an hour or less. It needs the service key, so run it
 on the mini, never a laptop. Every command is typed in a Terminal on the mini,
-steps 2 to 8 in one shell (they share `$SB`, `$SK` and `$DB`). Before you start:
+steps 2 to 9 in one shell (they share `$SB`, `$SK` and `$DB`). Before you start:
 
 - the open decisions are made: the storage plan (2.2 GB is over the 1 GB the free
   plan is believed to include: check Supabase's Billing / Usage) and `FRAME_MIN`;
@@ -146,6 +146,14 @@ steps 2 to 8 in one shell (they share `$SB`, `$SK` and `$DB`). Before you start:
 - `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` (the `service_role` key: Project
   Settings, API) are in `/Users/choclaw/tbd-social-food/.env`, typed there by
   hand: no script or agent should ever type or print the key.
+
+**What it costs.** Two meters run, storage and egress. Storage is about 2.2 GB for
+the ~64-65k photos (~35 KB each), which is over the 1 GB the free plan is believed
+to include (the first decision above). Egress grows with the page's traffic, not
+with the bucket: every thumbnail on the page is 44x78 pixels but downloads the
+whole ~35 KB JPEG, so each place a visitor opens pulls 35 KB per dish. Look at
+Billing / Usage for both before the first upload and again after the page has
+been using the photos for a week.
 
 1. **Pick the moment.** Run it when nothing is publishing and it can finish well
    before 19:30; the nightly resets and cleans the publish checkout this reads.
@@ -210,7 +218,39 @@ steps 2 to 8 in one shell (they share `$SB`, `$SK` and `$DB`). Before you start:
    PATH="/opt/homebrew/opt/libpq/bin:$PATH" SUPABASE_DB_URL="$DB" python3 supabase/refresh_db.py --schema
    ```
 
-6. **Dry run**, same directory. It reads the manifest if there is one, takes no
+6. **Look for strays in the bucket**, same directory. This lists the bucket and
+   shows what is in it that is not a published photo; it deletes nothing, takes no
+   lock and writes no manifest:
+
+   ```bash
+   SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py --reconcile --dry-run
+   ```
+
+   Why: the site's old stamp-based uploader (the one on the site repo's `main`
+   until the photo work merged) sent every `src/frames/*.jpg`, held takes and
+   below-threshold picks included, and nobody has checked whether it was ever run
+   against the production bucket. If it was, those objects are not in the new
+   manifest, `--prune` never sees them, and they stay public for good.
+
+   Expected on an empty bucket, 0 strays: `0 objects in the bucket: 0 published (0
+   of them not in the manifest), 0 not published`, then `dry run: nothing deleted,
+   manifest not rewritten`. The number to read is the last one in the first line,
+   `<s> not published`.
+
+   If `s` is more than 0, run it for real before the first upload:
+
+   ```bash
+   SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py --reconcile
+   ```
+
+   It deletes the strays and **creates the manifest**, which opens the nightly's
+   gate (see "Each night"), and it records every photo it keeps at mtime 0. The next
+   normal run therefore re-sends all of them: expected, about 2.2 GB. So run step 8
+   by hand right after, in the same sitting, and not through the nightly. (If either
+   run says `not deleting <s> of <b> objects in one run`, that is the guard against
+   a broken build: add `--force-prune` only if that many strays is what you expect.)
+
+7. **Dry run**, same directory. It reads the manifest if there is one, takes no
    lock and sends nothing:
 
    ```bash
@@ -223,7 +263,7 @@ steps 2 to 8 in one shell (they share `$SB`, `$SK` and `$DB`). Before you start:
    photo with no file here is not sent, and hides its own thumbnail on the page).
    A large `m` means `src/frames` has not been synced: stop and look.
 
-7. **Upload**, same directory. No `--prune`: this is the first upload.
+8. **Upload**, same directory. No `--prune`: this is the first upload.
 
    ```bash
    caffeinate -i env SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py
@@ -231,13 +271,14 @@ steps 2 to 8 in one shell (they share `$SB`, `$SK` and `$DB`). Before you start:
 
    Expected: a progress line every 1,000 photos, then `uploaded <n>, deleted 0;
    public prefix https://<id>.supabase.co/storage/v1/object/public/dish/`.
-   The manifest appears as soon as it starts: it lists every photo it is about to
-   send, at mtime 0, before the first one goes. **If it is interrupted, rerun the
+   The manifest appears as soon as it starts (after step 6's `--reconcile` it is
+   already there): it lists every photo it is about to send, at mtime 0, before
+   the first one goes. **If it is interrupted, rerun the
    same command by hand the same day.** It resumes: it sends what the manifest does
    not show as confirmed and saves the manifest every 1,000 photos. The rest of
    the story is under "Each night" below: left alone, the nightly would finish it.
 
-8. **Spot check one photo**, same directory:
+9. **Spot check one photo**, same directory:
 
    ```bash
    KEY=$(python3 -c "import json; print(next(iter(json.load(open('supabase/.frames-uploaded.json')))))")
@@ -269,12 +310,25 @@ it up: each is stopped after `PHOTOS_TIMEOUT` seconds (default 900; the load's
 A photo that is missing hides its own thumbnail.
 
 Until the manifest exists the nightly skips the upload, but the manifest exists
-as soon as the first upload starts. An interrupted hand run therefore opens the
-gate: the next nightly continues the bulk upload, in `up` and again in `prune`
+as soon as the first upload starts, or step 6's `--reconcile` has run. An
+interrupted hand run therefore opens the gate: the next nightly continues the
+bulk upload, in `up` and again in `prune`
 (each uploads what is missing), which can add up to 2 x `PHOTOS_TIMEOUT` to that
 night's publish. So run the first upload when `ls /tmp/reel-publish.lock` finds
 nothing and it can finish well before 19:30, and if it is interrupted, rerun it
 by hand the same day.
+
+### Turning it off
+
+Remove `SUPABASE_SERVICE_KEY` from `.env` (or from the file `ENV_FILE` names) to
+stop the uploads and the prunes: every nightly call then logs `skipped` in
+`scheduled.log` and sends nothing. That does not stop the page drawing the photos.
+They stop being drawn only when the site page stops using them: blank `FRAMES_URL`
+in the site build, or revert the page change. And the objects already in the
+bucket stay, public, until they are pruned (a later `--prune`) or deleted by hand
+in the Supabase dashboard (Storage, the `dish` bucket). While the key is
+out nothing is taken down either: a creator who asks to come down stays in the
+bucket until the key is back.
 
 ## 6. The archive, and deleting the videos
 

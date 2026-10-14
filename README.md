@@ -768,7 +768,8 @@ pushes it to GitHub's `main`:
    `SUPABASE_SERVICE_KEY` in `.env` and the first upload done by hand
    (FRAMES_RUNBOOK.md, section 5); without either, or while the site checkout
    still has the old uploader (it must pass its own `--selftest`), it says so
-   and moves on.
+   and moves on. Taking the key out of `.env` is also how to switch the photos
+   off (FRAMES_RUNBOOK.md, "Turning it off").
 6. Loads the card text into Supabase. Since 2026-09-25 the live page does
    not ship quotes, dishes and prices; it asks Postgres per place
    (`place_get`), so a pushed place that is not loaded would appear without

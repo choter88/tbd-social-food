@@ -145,6 +145,65 @@ def test_an_uploader_that_cannot_start_is_not_reported_as_done() -> None:
         assert p.returncode == 0 and mark is None and "did not finish" in p.stdout, (p.stdout, mark)
 
 
+def _first_upload_section() -> str:
+    text = (HERE / "FRAMES_RUNBOOK.md").read_text()
+    return text.split("### First upload, by hand", 1)[1].split("\n## 6.", 1)[0]
+
+
+def _steps(section: str) -> dict:
+    """{step number: its text} for the numbered steps (a bold title after "N. ")."""
+    parts = re.split(r"(?m)^(\d+)\. \*\*", section)
+    return {int(parts[i]): parts[i + 1] for i in range(1, len(parts) - 1, 2)}
+
+
+def test_the_runbook_looks_for_strays_in_the_bucket_before_the_first_upload() -> None:
+    # site main's old stamp-based uploader sent every src/frames/*.jpg, held takes and
+    # below-threshold picks included, and nobody has checked it was never run against the
+    # production bucket: --reconcile --dry-run lists what is there that is not published
+    section = _first_upload_section()
+    steps = _steps(section)
+    assert sorted(steps) == list(range(1, len(steps) + 1)), f"numbering is not 1..N: {sorted(steps)}"
+    where = {}
+    for n, body in steps.items():
+        for name, needle in (("probe", "--probe"), ("strays", "--reconcile --dry-run"), ("dry", "upload_frames.py --dry-run"),
+                             ("upload", "caffeinate -i env SUPABASE_URL"), ("count", "distinct published photos")):
+            if needle in body:
+                assert name not in where, f"{name} appears in steps {where[name]} and {n}"
+                where[name] = n
+    assert set(where) == {"probe", "strays", "dry", "upload", "count"}, where
+    assert where["probe"] < where["strays"] < where["dry"] < where["upload"], where
+    assert 'SUPABASE_URL="$SB" SUPABASE_SERVICE_KEY="$SK" python3 supabase/upload_frames.py --reconcile --dry-run' \
+        in steps[where["strays"]]
+    body = steps[where["strays"]]
+    for needle in ("old stamp-based uploader", "held takes", "0 not published", "--reconcile", "manifest", "gate",
+                   "mtime 0", "2.2 GB", "by hand"):
+        assert needle in body, (needle, body)
+    # the cross-references follow the numbers: the intro's range, and "step N's count"
+    assert f"steps 2 to {len(steps)} in one shell" in section, f"the intro should say steps 2 to {len(steps)}"
+    assert f"step {where['count']}'s count" in steps[where["dry"]], "the dry run compares with the count step"
+    # the key is only ever passed on in an environment assignment or tested for being set, never printed
+    fenced = False
+    for line in section.splitlines():
+        if line.strip().startswith("```"):
+            fenced = not fenced
+        if not fenced:
+            continue                            # prose may name $SK
+        if "$SK" in line:
+            assert re.search(r'SUPABASE_SERVICE_KEY="\$SK"|\[ -n "\$SK" \]', line), line
+        assert not re.search(r"\b(echo|printf|cat)\b[^\n]*\$\{?(SK|SUPABASE_SERVICE_KEY)\b", line), line
+
+
+def test_the_runbook_says_how_to_turn_it_off_and_what_it_costs() -> None:
+    text = (HERE / "FRAMES_RUNBOOK.md").read_text()
+    assert "## 5. Publish" in text, "site-photos.sh and the README point at section 5"
+    off = text.split("### Turning it off", 1)[1].split("\n## ", 1)[0]
+    for needle in ("SUPABASE_SERVICE_KEY", ".env", "skipped", "FRAMES_URL", "revert", "bucket", "pruned", "dashboard"):
+        assert needle in off, (needle, off)
+    cost = _first_upload_section().split("**What it costs", 1)[1].split("\n1. **", 1)[0]
+    for needle in ("2.2 GB", "storage", "egress", "44x78", "35 KB"):
+        assert needle in cost, (needle, cost)
+
+
 def _publish_calls() -> tuple:
     """site-publish.sh as (code lines, {mode: index of its site-photos.sh call}, the if
     conditions open at that call). Comments are skipped; a one-line if...fi opens nothing."""
