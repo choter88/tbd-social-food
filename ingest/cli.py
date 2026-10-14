@@ -770,11 +770,13 @@ def cmd_export_json(conn, types: str | None = None) -> None:
                   m.total_price_if_stated, m.mention_type, m.rank, m.confidence,
                   m.restaurant_name_native, m.cuisine, m.notable_quote_en,
                   m.overall_verdict_en, p.language,
-                  pf.hero_t, pf.hero_conf, pf.venue_t, pf.venue_conf
+                  pf.hero_t, pf.hero_conf, pf.venue_t, pf.venue_conf,
+                  em.state AS embed_state
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
            JOIN mentions m ON m.extraction_id = e.id
            LEFT JOIN post_frames pf ON pf.post_id = p.id
+           LEFT JOIN embeds em ON em.shortcode = p.shortcode
            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
            {where}
            ORDER BY p.id, m.id""", args).fetchall()
@@ -837,6 +839,9 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         "venue": (f'{fetch.parse_shortcode(r["url"]) or ""}/venue.jpg'
                   if r["venue_t"] is not None else None),
         "venue_conf": r["venue_conf"],
+        # whether Instagram's embed of the reel carries its video
+        # (ingest/embeds.py); null until it has been checked
+        "embed": r["embed_state"],
     } for r in rows]
     json.dump(out, sys.stdout, indent=2)
     print(file=sys.stdout)  # trailing newline, harmless in JSON, tidy in a file

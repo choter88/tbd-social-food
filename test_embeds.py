@@ -281,6 +281,22 @@ def test_load_published_is_empty_without_an_index() -> None:
                 assert cli.load_published(path) == frozenset(), wrong
 
 
+def test_export_carries_the_embed_state() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        conn = _db(tmp)
+        for sc in ("A", "B"):
+            pid = db.upsert_post(conn, url=f"https://www.instagram.com/reel/{sc}/", shortcode=sc, status="ok")
+            db.insert_extraction(conn, pid, "m", {"content_type": "review", "mentions": [
+                {"restaurant_name": f"R{sc}", "items": []}]}, "{}", "now")
+        embeds.record(conn, "A", "image", "2026-10-14T10:00:00+00:00")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_export_json(conn, "all")
+        rows = {r["url"].rstrip("/").rsplit("/", 1)[-1]: r for r in json.loads(out.getvalue())}
+        assert rows["A"]["embed"] == "image", rows["A"]
+        assert rows["B"]["embed"] is None, rows["B"]
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
