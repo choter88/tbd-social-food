@@ -1620,11 +1620,11 @@ def rescue_unpinned(conn, sleep: float, metro_limit: int | None) -> None:
     for p in places:
         ms = by_key[p["place_key"]]
         if (p["lat"] is not None and ms and not any(m["city"] for m in ms)
-                and not corpus.holds(p, ms)):
+                and not corpus.holds(p["name"], p, ms)):
             db.save_place(conn, p["place_key"], p["name"], None,
                           {"flag": "AMBIGUOUS", "precision": "none", "query": p["query"]}, now_iso())
-            counts["unpinned again: a reel from elsewhere"] += 1
-            print(f"  {p['name']}: unpinned, a reel of it is not near {p['lat']:.5f},{p['lon']:.5f}")
+            counts["unpinned again: something elsewhere"] += 1
+            print(f"  {p['name']}: unpinned, a reel of it or a pin by its name is elsewhere")
     capped = metro_limit is not None and asked >= metro_limit
     print("rescue: " + (", ".join(f"{k}: {v}" for k, v in sorted(counts.items())) or "nothing new")
           + (f" (stopped asking at --metro-limit {metro_limit})" if capped else ""))

@@ -539,11 +539,16 @@ contradicts it:
   branch of the name nearby. This reads only the database, so it runs on
   every place every night.
 - **A place with no city** is asked once (its `query` is kept, pinned or
-  not) in the one metro all its reels were in: each reel's tag, else its
-  creator's home — the metro they were discovered for (`creators.city`) or,
-  before discovery recorded one, where most of their resolved places are. A
-  reel we can't place, or reels in two metros, and it is not asked at all;
-  nor is a chain's (a reel the extractor called `fast_food` or
+  not) in the one metro all its reels were in: each reel's tag; else the
+  city its other mentions name (a New Yorker's San Francisco reel that names
+  Celeste in passing is placed in San Francisco, or nowhere until one of its
+  places there is pinned); else its creator's home — the metro they were
+  discovered for (`creators.city`) or, before discovery recorded one, where
+  most of their resolved places are. A reel we can't place, or reels in two
+  metros, and it is not asked at all. Nor is a name the corpus has pinned
+  anywhere outside that metro (the key is the name alone, so that is a
+  restaurant its reels could as well be), nor a chain's (a reel the
+  extractor called `fast_food` or
   `grocery_find`), since the geocoder lists a chain's branches under labels
   of their own ("Checkers" for "Checkers & Rally's"). The geocoder is asked
   for the name in that metro, ten candidates deep, and the answer is taken
@@ -556,8 +561,8 @@ contradicts it:
   first; the first run has about four thousand.
 - **Such a pin is re-checked every run.** Its key has no city, so a reel
   posted later under the same name joins it from anywhere; once one comes
-  from another metro, or from someone we can't place, the place goes back to
-  `AMBIGUOUS`.
+  from another metro or from someone we can't place, or a place by the same
+  name is resolved somewhere else, it goes back to `AMBIGUOUS`.
 
 **Misspelling correction is a side effect, not a spellchecker.** When the
 geocoder matches a garbled transcription to a real record, that record's

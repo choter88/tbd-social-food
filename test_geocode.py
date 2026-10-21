@@ -403,11 +403,47 @@ def test_a_pin_without_a_city_must_fit_every_reel() -> None:
     # anywhere. ingest geocode asks this of every such pin on every run.
     c = corpus()
     pin = {"lat": near(LA, 1)[0], "lon": near(LA, 1)[1]}
-    assert c.holds(pin, [reel("Bestia", "p1", "la_eater")])
-    assert c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater", at=near(LA, 1))]), \
+    assert c.holds("Bestia", pin, [reel("Bestia", "p1", "la_eater")])
+    assert c.holds("Bestia", pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater", at=near(LA, 1))]), \
         "a New Yorker who tagged it in Los Angeles"
-    assert not c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater")])
-    assert not c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "stranger")])
+    assert not c.holds("Bestia", pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater")])
+    assert not c.holds("Bestia", pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "stranger")])
+    # or a place by its name resolved since, somewhere else
+    portland = {"place_key": "bestia|portland", "name": "Bestia", "city": "Portland", "lat": 45.52,
+                "lon": -122.68, "flag": None, "query": None, "source": "arcgis"}
+    assert not corpus([portland]).holds("Bestia", pin, [reel("Bestia", "p1", "la_eater")])
+
+
+@with_answers({"Celeste, New York": [poi("Celeste", near(NYC, 30), city="Little Neck")],
+               "Celeste, San Francisco": [],
+               "Bestia, Los Angeles": [poi("Bestia", near(LA, 1))]})
+def test_a_reel_is_where_it_says_it_is(asked) -> None:
+    # A New Yorker in San Francisco: "...you can also find them Sunday mornings at Celeste."
+    sf = (37.80, -122.41)
+    bodega = {"place_key": "bodega|san francisco", "name": "Bodega", "city": "San Francisco",
+              "lat": sf[0], "lon": sf[1], "flag": None, "query": None, "source": "arcgis"}
+    said = reel("Bodega", "sf1", "ny_eater", "San Francisco")
+    celeste = reel("Celeste", "sf1", "ny_eater", kind="roundup")
+    got = corpus([bodega], [said, celeste]).rescue(unpinned("Celeste"), [celeste], sleep=0)
+    assert asked.asked == ["Celeste, San Francisco"] and got.get("lat") is None, (asked.asked, got)
+    # with the reel's city not pinned yet, or two cities named, it can't be placed at all
+    for extra, mentions in (([], [said, celeste]),
+                            ([bodega], [said, reel("Tartine", "sf1", "ny_eater", "Oakland"), celeste])):
+        assert corpus(extra, mentions).rescue(unpinned("Celeste"), [celeste], sleep=0) is None
+    assert asked.asked == ["Celeste, San Francisco"]
+
+
+@with_answers({"Bestia, Los Angeles": [poi("Bestia", near(LA, 1))]})
+def test_a_name_pinned_elsewhere_is_not_asked(asked) -> None:
+    # the key is the name alone: a Bestia the corpus knows in Portland is one its reels could be
+    portland = {"place_key": "bestia|portland", "name": "Bestia", "city": "Portland", "lat": 45.52,
+                "lon": -122.68, "flag": None, "query": None, "source": "arcgis"}
+    assert corpus([portland]).rescue(unpinned("Bestia"), [reel("Bestia", "p1", "la_eater")], sleep=0) is None
+    assert asked.asked == []
+    # one in Los Angeles itself is this one
+    here = dict(portland, place_key="bestia|los angeles", city="Los Angeles", lat=near(LA, 1)[0], lon=near(LA, 1)[1])
+    got = corpus([here]).rescue(unpinned("Bestia"), [reel("Bestia", "p1", "la_eater")], sleep=0)
+    assert got["source"] == "arcgis" and got["lat"], got
 
 
 def add_reel(conn, sc, handle, name, city=None, at=None, tag_name=None, kind="dedicated",
