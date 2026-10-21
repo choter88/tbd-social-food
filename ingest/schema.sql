@@ -62,7 +62,11 @@
 --     its name in its own script (mentions.restaurant_name_native; the
 --     restaurant_name column stays Latin, so keys and geocoding are as
 --     before). Additive (ALTER TABLE).
--- v15: the raw_metadata fields anything reads, as columns: posts.username
+-- v15: added embeds — whether Instagram's embed of a reel carries its video
+--      (video), only a still that links to Instagram (image: a licensed
+--      track keeps the file out), or its broken page (broken); unknown when
+--      the page could not be read. Rechecked over time: ingest/embeds.py.
+-- v16: the raw_metadata fields anything reads, as columns: posts.username
 --     and full_name (the exports' handle and display name) and the post's
 --     Instagram location tag (location_*). raw_metadata was 80% of the file
 --     -- every post carried the creator's timeline, every rendition's
@@ -70,7 +74,6 @@
 --     it to find a handle. Those parts are no longer stored (db.slim_meta);
 --     `ingest slim-metadata` brings older rows in line. Additive (ALTER
 --     TABLE).
-PRAGMA user_version = 15;
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -102,8 +105,8 @@ CREATE TABLE IF NOT EXISTS posts (
     -- ISO 639-1 code of what whisper heard ("en", "ja"); NULL before v14 or
     -- with no audio.
     language          TEXT,
-    -- v15, copied out of raw_metadata as fetched (db.meta_fields). NULL on
-    -- rows written before v15 until `ingest slim-metadata` fills them.
+    -- v16, copied out of raw_metadata as fetched (db.meta_fields). NULL on
+    -- rows written before v16 until `ingest slim-metadata` fills them.
     username          TEXT,     -- the @username Instagram credits ('channel')
     full_name         TEXT,     -- that account's display name ('uploader')
     -- The post's location tag (ig.location): a place, or often just a city.
@@ -281,3 +284,17 @@ CREATE TABLE IF NOT EXISTS candidates (
     updated_at      TEXT,
     PRIMARY KEY (handle, city)
 );
+
+-- One row per published reel's embed page (ingest/embeds.py). Not columns
+-- on posts: those are written once, and an embed's state changes (a music
+-- claim, a takedown), so it carries when it was last checked.
+CREATE TABLE IF NOT EXISTS embeds (
+    shortcode   TEXT PRIMARY KEY,
+    state       TEXT NOT NULL CHECK (state IN ('video', 'image', 'broken', 'unknown')),
+    checked_at  TEXT NOT NULL,          -- UTC ISO, the last check
+    attempts    INTEGER NOT NULL DEFAULT 1,
+    detail      TEXT
+);
+
+-- Last on purpose: a migration stopped partway must not already read as v16.
+PRAGMA user_version = 16;

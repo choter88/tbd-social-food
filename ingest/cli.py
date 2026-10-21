@@ -22,9 +22,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from . import (batch, breaker, collect, contacts, db, discover, extract, extract_batch,
-               fetch, frames, geocode, pace, profiles, reelpage, score, sheet,
-               transcribe, usage)
+from . import (batch, breaker, collect, contacts, db, discover, embeds, extract,
+               extract_batch, fetch, frames, geocode, pace, profiles, reelpage,
+               score, sheet, transcribe, usage)
+
+
+# The lock run-ingest.sh and discover-sitting.sh hold for their whole run.
+INGEST_LOCK = Path("/tmp/reel-ingest.lock")
 
 
 def now_iso() -> str:
@@ -588,8 +592,8 @@ DEFAULT_TYPES = ("restaurant_review", "fast_food", "grocery_find")
 
 
 def _from_meta(col: str, key: str) -> str:
-    """SQL for a v15 posts column, falling back to the raw_metadata key it is
-    copied from: rows written before v15 hold it only there until `ingest
+    """SQL for a v16 posts column, falling back to the raw_metadata key it is
+    copied from: rows written before v16 hold it only there until `ingest
     slim-metadata` has run. COALESCE stops at the column, so after that no
     blob is parsed."""
     return (f"COALESCE(p.{col}, CASE WHEN json_valid(p.raw_metadata) "
@@ -779,7 +783,8 @@ def cmd_export_json(conn, types: str | None = None) -> None:
                   m.total_price_if_stated, m.mention_type, m.rank, m.confidence,
                   m.restaurant_name_native, m.cuisine, m.notable_quote_en,
                   m.overall_verdict_en, p.language,
-                  pf.hero_t, pf.hero_conf, pf.venue_t, pf.venue_conf
+                  pf.hero_t, pf.hero_conf, pf.venue_t, pf.venue_conf,
+                  p.shortcode
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
            JOIN mentions m ON m.extraction_id = e.id
@@ -787,6 +792,12 @@ def cmd_export_json(conn, types: str | None = None) -> None:
            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
            {where}
            ORDER BY p.id, m.id""", args).fetchall()
+
+    # Keyed on the URL's code, like the published index, the checker and the
+    # hero/venue paths: a post reached by an alias URL is stored under a
+    # different shortcode than the one its embed was checked under.
+    embed_states = {r["shortcode"]: r["state"]
+                    for r in conn.execute("SELECT shortcode, state FROM embeds")}
 
     def mention_items(mention_id):
         return [{"item": i["item"], "item_type": i["item_type"],
@@ -846,6 +857,9 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         "venue": (f'{fetch.parse_shortcode(r["url"]) or ""}/venue.jpg'
                   if r["venue_t"] is not None else None),
         "venue_conf": r["venue_conf"],
+        # whether Instagram's embed of the reel carries its video
+        # (ingest/embeds.py); null until it has been checked
+        "embed": embed_states.get(fetch.parse_shortcode(r["url"]) or r["shortcode"]),
     } for r in rows]
     json.dump(out, sys.stdout, indent=2)
     print(file=sys.stdout)  # trailing newline, harmless in JSON, tidy in a file
@@ -1369,7 +1383,7 @@ def next_chunk(pool: list[str], just_found: list[str], n: int,
     return chunk
 
 
-def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
+def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str | None = None) -> None:
     """Collect and fetch in alternating bouts rather than two long phases.
 
     `collect` then `batch` produces an unmistakable shape: forty profile
@@ -1386,6 +1400,9 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     Everything durable already survives interruption (URLs are appended and
     the watermark recorded per creator, posts commit per reel), so a killed
     run still loses only whatever bout was in flight.
+
+    After each bout's reels it checks a few published reels' embed pages
+    (ingest/embeds.py), within EMBEDS_PER_DAY.
     """
     until = breaker.blocked_until()
     if until:
@@ -1417,6 +1434,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
 
     plan = fresh_plan()
     known = known_for_catchup(conn, path)
+    # The reels whose embed pages the bouts check, refreshed each morning.
+    pub = load_published(published) if published else frozenset()
 
     # Anything collected on an earlier run but never fetched. Shuffled for
     # the same reason batch shuffles: the file is grouped by creator.
@@ -1440,7 +1459,7 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     session_start, session_len = time.monotonic(), new_session()
 
     def sleep_until_morning(seconds: float, why: str) -> None:
-        nonlocal plan, known, bed, session_start, session_len
+        nonlocal plan, known, bed, session_start, session_len, pub
         print(f"--- {why} at {datetime.now():%H:%M}, up around "
               f"{int(wake):02d}:{int(wake % 1 * 60):02d} ---", file=sys.stderr)
         time.sleep(seconds)
@@ -1449,6 +1468,7 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
         # A run can span days; without this the roster is visited once and
         # every later day only drains the pool.
         plan, known = fresh_plan(), known_for_catchup(conn, path)
+        pub = load_published(published) if published else frozenset()
         print(f"--- new day: {len(plan)} creators to visit ---", file=sys.stderr)
 
     print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
@@ -1494,6 +1514,10 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
                 fetched_total += done
                 taken = set(chunk)
                 pool = [u for u in pool if u not in taken]
+            # A few embed pages, after the bout's reels (ingest/embeds.py). A
+            # block from them ends the run like a reel page's would.
+            if pub:
+                embeds.check_some(conn, pub, random.randint(*embeds.BOUT_EMBEDS), now_iso, say)
             # this bout's reels into a batch, and any batch that has ended stored
             extract_batch.tick(conn, say=lambda m: print(m, file=sys.stderr))
 
@@ -1639,7 +1663,7 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool, everything: bool = False)
 
 def cmd_slim_metadata(conn, dry_run: bool, batch: int, vacuum: bool) -> None:
     """Shrink reels.db: drop the bulky parts of every stored raw_metadata and
-    fill the v15 columns from it (db.slim_posts). New reels are stored slim
+    fill the v16 columns from it (db.slim_posts). New reels are stored slim
     already; this is the one-time catch-up for the rest, safe beside a live
     `ingest run` and safe to interrupt and rerun.
 
@@ -1763,6 +1787,78 @@ def published_shortcodes(path: str) -> frozenset:
             if sc:
                 out.add(sc)
     return frozenset(out)
+
+
+def default_published() -> Path:
+    """The site's built index in the publish clone (site-publish.sh's SITE)."""
+    site = os.environ.get("NOMNOM_DIR") or str(Path.cwd().parent / "nomnom-publish")
+    return Path(site) / "src" / "places.json"
+
+
+def load_published(path) -> frozenset:
+    """The shortcodes the site publishes, or none (with a note) when its index
+    is not there, does not parse, or is not shaped like an index (it would
+    otherwise end the run at its start): the embed check then does nothing."""
+    try:
+        return published_shortcodes(str(path))
+    except Exception as e:
+        print(f"embeds: no published index at {path} ({e}) -- skipping", file=sys.stderr)
+        return frozenset()
+
+
+def _take_ingest_lock(lock: Path) -> str | None:
+    """Take the lock run-ingest.sh and discover-sitting.sh share: a directory
+    holding its owner's pid. None once taken; otherwise why not. A lock whose
+    owner is gone (a run killed too hard for its trap to fire) is reclaimed."""
+    try:
+        os.mkdir(lock)
+    except FileExistsError:
+        try:
+            owner = int((lock / "pid").read_text().strip())
+        except (OSError, ValueError):
+            owner = 0
+        if owner > 0:
+            try:
+                os.kill(owner, 0)
+            except (OSError, OverflowError):
+                pass
+            else:
+                return f"ingest run (pid {owner}) holds the lock"
+        shutil.rmtree(lock, ignore_errors=True)
+        try:
+            os.mkdir(lock)
+        except OSError:
+            return "could not take the lock"
+    (lock / "pid").write_text(f"{os.getpid()}\n")
+    (lock / "started").write_text(datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n")
+    return None
+
+
+def cmd_embeds(conn, published: str, limit: int, lock: Path = INGEST_LOCK) -> None:
+    """Check up to `limit` embed pages now (never past EMBEDS_PER_DAY): the
+    daily run does a few per bout; this is for a batch by hand. It holds the
+    ingest lock while it works, because Chromium cannot share the .pw-anon
+    profile between two processes; `cmd_run` does not take it, as
+    run-ingest.sh already holds it."""
+    until = breaker.blocked_until()
+    if until:
+        print(f"blocked until {until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}) -- "
+              "not starting", file=sys.stderr)
+        return
+    why = _take_ingest_lock(lock)
+    if why:
+        print(f"embeds: {why} -- not starting", file=sys.stderr)
+        return
+    try:
+        n = embeds.check_some(conn, load_published(published), limit, now_iso, say)
+    except breaker.Blocked as e:
+        until = breaker.trip(str(e))
+        print(f"BLOCKED by Instagram ({e}). No run will start before "
+              f"{until:%Y-%m-%d %H:%M} ({breaker.BLOCKED_FILE}).", file=sys.stderr)
+        return
+    finally:
+        shutil.rmtree(lock, ignore_errors=True)
+    print(f"{n} embed pages checked", file=sys.stderr)
 
 
 def frames_todo(conn, limit: int | None, post_id: int | None,
@@ -2601,7 +2697,7 @@ def main() -> None:
 
     p = sub.add_parser("slim-metadata",
                        help="drop the bulky parts of stored raw_metadata and "
-                            "fill the v15 columns from it; safe beside a live run")
+                            "fill the v16 columns from it; safe beside a live run")
     p.add_argument("--dry-run", action="store_true",
                    help="report how much would be freed without rewriting anything")
     p.add_argument("--batch", type=int, default=200,
@@ -2666,6 +2762,19 @@ def main() -> None:
     p.add_argument("--deep", action="store_true",
                    help="ignore the catch-up watermark and scroll every "
                         "creator to the limit (backfill older reels)")
+    p.add_argument("--published", metavar="PLACES_JSON", default=str(default_published()),
+                   help="the site's built index, whose reels' embed pages the "
+                        "bouts check (default: %(default)s)")
+
+    p = sub.add_parser("embeds",
+                       help="check whether Instagram's embed of each published "
+                            "reel carries its video (ingest/embeds.py); the "
+                            "daily run also does a few per bout")
+    p.add_argument("--published", metavar="PLACES_JSON", default=str(default_published()),
+                   help="the site's built index (default: %(default)s)")
+    p.add_argument("--limit", type=int, default=100,
+                   help="at most this many now, never past EMBEDS_PER_DAY "
+                        "(default: %(default)s)")
 
     p = sub.add_parser("add",
                        help="add creator handles to creators.txt, then commit "
@@ -2811,7 +2920,9 @@ def main() -> None:
         elif args.cmd == "add":
             cmd_add(conn, args.handles, not args.no_push)
         elif args.cmd == "run":
-            cmd_run(conn, args.from_file, args.urls, args.browser)
+            cmd_run(conn, args.from_file, args.urls, args.browser, args.published)
+        elif args.cmd == "embeds":
+            cmd_embeds(conn, args.published, args.limit)
         elif args.cmd == "site-logos":
             copied, missing = fill_site_logos(conn, Path(args.roster), Path(args.logos))
             if missing and args.fetch:

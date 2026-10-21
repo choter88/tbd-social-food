@@ -7,7 +7,7 @@ from pathlib import Path
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 
-# v15: the raw_metadata fields something reads, as posts columns (see
+# v16: the raw_metadata fields something reads, as posts columns (see
 # meta_fields), with their declared types for the migration.
 META_COLUMNS = (
     ("username", "TEXT"), ("full_name", "TEXT"), ("location_pk", "INTEGER"),
@@ -83,8 +83,8 @@ def connect() -> sqlite3.Connection:
         for table, col in LANGUAGE_COLUMNS:
             if table in tables:
                 _add_column(conn, table, col, "TEXT")
-    if 0 < version < 15:
-        # v15 promotes raw_metadata's handle, display name and location tag
+    if 0 < version < 16:
+        # v16 promotes raw_metadata's handle, display name and location tag
         # to posts columns, the same way: for every older file, idempotent.
         # Only the columns -- filling them parses every stored blob, which
         # is `ingest slim-metadata`'s job, in batches, not every connect's.
@@ -132,9 +132,14 @@ def connect() -> sqlite3.Connection:
         conn.executescript(SCHEMA.read_text())
         _add_column(conn, "creators", "city", "TEXT")
         _add_column(conn, "creators", "avatar_path", "TEXT")
-    elif version in (13, 14):
-        # v14, the language layer, and v15, the promoted metadata fields:
-        # their columns are added above.
+    elif version == 13:
+        # v14, the language layer: its columns are added above.
+        conn.executescript(SCHEMA.read_text())
+    elif version == 14:
+        # v15 adds the embeds table; CREATE TABLE IF NOT EXISTS covers it.
+        conn.executescript(SCHEMA.read_text())
+    elif version == 15:
+        # v16, the promoted metadata fields: their columns are added above.
         conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
@@ -175,7 +180,7 @@ def upsert_post(conn: sqlite3.Connection, **fields) -> int:
     return post_id
 
 
-# What raw_metadata leaves out (v15): the parts that are big and that nothing
+# What raw_metadata leaves out (v16): the parts that are big and that nothing
 # reads. Measured 2026-10-15 they made raw_metadata 80% of reels.db. Most are
 # signed CDN URLs, dead within days of the fetch: every rendition of the video
 # and its thumbnail, and the DASH manifest that lists them again. The rest is
@@ -201,7 +206,7 @@ def slim_meta(meta: dict) -> dict:
 
 
 def meta_fields(meta: dict) -> dict:
-    """The posts columns that come from a reel's metadata: the v15 fields read
+    """The posts columns that come from a reel's metadata: the v16 fields read
     out of it, and raw_metadata itself, slimmed. Both the fetch and
     slim_posts write through this, so a backfilled row reads like a new one."""
     ig = meta.get("ig") if isinstance(meta.get("ig"), dict) else {}
@@ -221,7 +226,7 @@ def meta_fields(meta: dict) -> dict:
 
 def slim_posts(conn: sqlite3.Connection, batch: int = 200, dry_run: bool = False,
                say=None) -> dict:
-    """Bring rows written before v15 in line with new ones: fill the v15
+    """Bring rows written before v16 in line with new ones: fill the v16
     columns from raw_metadata and drop its bulky parts.
 
     Safe beside a live `ingest run`. Each batch is read and rewritten inside

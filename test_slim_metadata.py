@@ -1,4 +1,4 @@
-"""Checks for slim metadata (v15): raw_metadata stored without its bulky
+"""Checks for slim metadata (v16): raw_metadata stored without its bulky
 parts, the fields anything reads promoted to posts columns, and `ingest
 slim-metadata` bringing older rows in line beside a live writer.
 
@@ -77,7 +77,7 @@ def temp_db():
 
 
 def old_row(conn, meta, status="ok") -> int:
-    """A row as the code before v15 wrote it: the whole blob, no columns."""
+    """A row as the code before v16 wrote it: the whole blob, no columns."""
     return db.upsert_post(conn, url=f"https://www.instagram.com/reel/{meta['id']}/",
                           shortcode=meta["id"], status=status,
                           reviewer_handle=meta.get("channel") or meta.get("uploader"),
@@ -122,26 +122,30 @@ def test_meta_fields_promote_handle_name_and_location() -> None:
     assert f["username"] is None and f["full_name"] == "LA Eats" and f["location_name"] is None
 
 
-def test_v15_migration_adds_columns_and_fills_nothing() -> None:
+def test_v16_migration_adds_columns_and_fills_nothing() -> None:
     with temp_db() as (conn, path):
         assert set(COLUMNS) <= {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
         old_row(conn, reel())
         conn.close()
-        raw = sqlite3.connect(path)
-        for c in COLUMNS:
-            raw.execute(f"ALTER TABLE posts DROP COLUMN {c}")
-        raw.execute("PRAGMA user_version = 14")
-        raw.commit()
-        raw.close()
-        for _ in range(2):                             # and a second open is a no-op
-            conn = db.connect()
-            assert set(COLUMNS) <= {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 15
-            r = conn.execute("SELECT * FROM posts").fetchone()
-            # parsing every blob is slim-metadata's job, not every connect's
-            assert r["username"] is None and MARKER in r["raw_metadata"]
-            conn.close()
+        for older in (15, 14):                         # v15 is the embeds table
+            raw = sqlite3.connect(path)
+            for c in COLUMNS:
+                raw.execute(f"ALTER TABLE posts DROP COLUMN {c}")
+            if older == 14:
+                raw.execute("DROP TABLE embeds")
+            raw.execute(f"PRAGMA user_version = {older}")
+            raw.commit()
+            raw.close()
+            for _ in range(2):                         # and a second open is a no-op
+                conn = db.connect()
+                assert set(COLUMNS) <= {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
+                assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+                assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'embeds'").fetchone()
+                r = conn.execute("SELECT * FROM posts").fetchone()
+                # parsing every blob is slim-metadata's job, not every connect's
+                assert r["username"] is None and MARKER in r["raw_metadata"]
+                conn.close()
 
 
 def test_a_fetched_reel_is_stored_slim() -> None:
