@@ -1590,11 +1590,12 @@ def rescue_unpinned(conn, sleep: float, metro_limit: int | None) -> None:
         counts[how] += 1
         if got.get("lat") is not None:
             print(f"  {p['name']} ({p['flag']}) -> {got['lat']:.5f},{got['lon']:.5f}: {got['query']}")
-    # a pin on a place with no city was this pass's own; a reel that has
-    # joined it since from somewhere else takes it back
+    # a pin on a place none of whose reels names a city was this pass's own
+    # (not merely an empty key: "台北" normalizes to nothing, and resolve()
+    # asked with it); a reel that has joined it since from elsewhere takes it back
     for p in places:
         ms = by_key[p["place_key"]]
-        if (p["lat"] is not None and not p["place_key"].split("|")[-1] and ms
+        if (p["lat"] is not None and ms and not any(m["city"] for m in ms)
                 and not corpus.holds(p, ms)):
             db.save_place(conn, p["place_key"], p["name"], None,
                           {"flag": "AMBIGUOUS", "precision": "none", "query": p["query"]}, now_iso())

@@ -8,10 +8,14 @@ arcgis_anchor_context.json); the rescue's are written out below, shaped like
 ArcGIS's. Nothing here touches the network.
 Run with: python test_geocode.py"""
 
+import contextlib
+import io
 import json
+import os
+import tempfile
 from pathlib import Path
 
-from ingest import geocode
+from ingest import cli, db, geocode
 
 FIXTURE = json.loads((Path(__file__).parent / "test_fixtures" / "arcgis_anchor_context.json").read_text())
 ANSWERS = {(a["SingleLine"], a["countryCode"]): a["candidates"] for a in FIXTURE["answers"]}
@@ -228,6 +232,10 @@ def test_same_name() -> None:
     assert geocode.names_agree("Toyoda-ya", "あんこう鍋・白子鍋 豊田屋")
     assert s("Toyoda-ya", "あんこう鍋・白子鍋 豊田屋", "豊田屋") and not s("Toyoda-ya", "あんこう鍋・白子鍋 豊田屋")
     assert not s("Kaki to Kai", "築地本願寺", "牡蠣と貝"), "a temple near the place is not the place"
+    # a geocoder's search hit is held to the same words exactly
+    assert s("Aki Boulangerie", "La Boulangerie") and not s("Aki Boulangerie", "La Boulangerie", exact=True)
+    assert s("John Baker", "John Baker DDS") and not s("John Baker", "John Baker DDS", exact=True)
+    assert s("It's Raw Poke", "It's Raw Poke Shop", exact=True) and s("Wasabi at City Walk", "Wasabi at CityWalk", exact=True)
 
 
 def test_ig_tag() -> None:
@@ -325,6 +333,7 @@ def test_a_place_with_a_city_never_asks(asked) -> None:
     "Howlin' Ray's, Los Angeles": [poi("Howlin' Ray's", near(LA, 0.2)), poi("Howlin' Ray's", PAS, 98.4, "Pasadena")],
     "Starbucks, Los Angeles": [poi("Starbucks", near(LA, i)) for i in range(10)],
     "Gjelina, Los Angeles": [poi("Gjusta", near(LA, -20))],
+    "Aki Boulangerie, Los Angeles": [poi("La Boulangerie", near(LA, 3))],
 })
 def test_no_city_asks_in_the_creators_metro(asked) -> None:
     c = corpus()
@@ -337,6 +346,12 @@ def test_no_city_asks_in_the_creators_metro(asked) -> None:
         assert got == {"flag": "AMBIGUOUS", "precision": "none", "query": f"{name}, Los Angeles"}, got
     got = c.rescue(unpinned("Gjelina"), [reel("Gjelina", "p1", "la_eater")], sleep=0)
     assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, "Gjusta is not Gjelina"
+    got = c.rescue(unpinned("Aki Boulangerie"), [reel("Aki Boulangerie", "p1", "la_eater")], sleep=0)
+    assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, "nor La Boulangerie Aki Boulangerie"
+    # a chain's reel is not asked about at all: the geocoder lists its branches under other labels
+    n = len(asked.asked)
+    assert c.rescue(unpinned("Bestia"), [dict(reel("Bestia", "p1", "la_eater"), content="fast_food")], sleep=0) is None
+    assert len(asked.asked) == n
     # asked once: a place whose query is set is not asked again
     n = len(asked.asked)
     assert c.rescue(unpinned("Din Tai Fung", query="Din Tai Fung, Los Angeles"), [reel("Din Tai Fung", "p1", "la_eater")], sleep=0) is None
@@ -393,6 +408,64 @@ def test_a_pin_without_a_city_must_fit_every_reel() -> None:
         "a New Yorker who tagged it in Los Angeles"
     assert not c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater")])
     assert not c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "stranger")])
+
+
+def add_reel(conn, sc, handle, name, city=None, at=None, tag_name=None, kind="dedicated",
+             content="restaurant_review", pk="1"):
+    """A post, its extraction and one mention, as `ingest run` stores them."""
+    loc = {"pk": pk, "name": tag_name or name, "lat": at[0], "lng": at[1]} if at else None
+    pid = db.upsert_post(conn, url=f"https://www.instagram.com/reel/{sc}/", shortcode=sc,
+                         reviewer_handle=handle, status="ok",
+                         raw_metadata=json.dumps({"channel": handle, "ig": {"location": loc}}))
+    eid = conn.execute("INSERT INTO extractions (post_id, content_type) VALUES (?, ?)",
+                       (pid, content)).lastrowid
+    conn.execute("INSERT INTO mentions (extraction_id, restaurant_name, city, mention_type) "
+                 "VALUES (?, ?, ?, ?)", (eid, name, city, kind))
+    conn.commit()
+
+
+@with_answers({"Bestia, Los Angeles": [poi("Bestia", near(LA, 1))]})
+def test_ingest_geocode_rescues_and_takes_back(asked) -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
+        conn = db.connect()
+        at = "2026-10-20T00:00:00Z"
+        for who, mid, city in (("la_eater", LA, "Los Angeles"), ("ny_eater", NYC, "New York")):
+            for i in range(6):
+                add_reel(conn, f"{who}{i}", who, f"{who} spot {i}", city)
+                db.save_place(conn, geocode.place_key(f"{who} spot {i}", city), f"{who} spot {i}", city,
+                              {"lat": near(mid, i)[0], "lon": near(mid, i)[1], "precision": "poi",
+                               "source": "arcgis"}, at)
+        add_reel(conn, "a1", "la_eater", "Crab N Spice", "Los Angeles", near(LA, 2), "Crab N Spice LA")
+        db.save_place(conn, "crab n spice|los angeles", "Crab N Spice", "Los Angeles",
+                      {"flag": "LOW_SCORE", "precision": "none", "query": "Crab N Spice, Los Angeles"}, at)
+        add_reel(conn, "b1", "la_eater", "Bestia")
+        db.save_place(conn, "bestia|", "Bestia", None, {"flag": "AMBIGUOUS", "precision": "none"}, at)
+        # pinned by an earlier pass from an Angeleno's reel; a New Yorker's has joined it since
+        add_reel(conn, "g1", "la_eater", "Gjelina")
+        add_reel(conn, "g2", "ny_eater", "Gjelina")
+        db.save_place(conn, "gjelina|", "Gjelina", "Venice", {"lat": near(LA, -20)[0], "lon": near(LA, -20)[1],
+                      "precision": "poi", "source": "arcgis", "query": "Gjelina, Los Angeles"}, at)
+        # resolve()'s own pin under a key with no Latin city, which no rescue made
+        add_reel(conn, "f1", "ny_eater", "FamilyMart", "台北")
+        add_reel(conn, "f2", "ny_eater", "FamilyMart")
+        db.save_place(conn, "familymart|", "FamilyMart", "台北", {"lat": 25.08, "lon": 121.55,
+                      "precision": "poi", "source": "arcgis", "query": "FamilyMart, 台北"}, at)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.rescue_unpinned(conn, sleep=0, metro_limit=None)
+        row = lambda k: dict(conn.execute("SELECT * FROM places WHERE place_key = ?", (k,)).fetchone())
+        crab, bestia, gjelina, fm = (row(k) for k in ("crab n spice|los angeles", "bestia|", "gjelina|", "familymart|"))
+        assert crab["source"] == "instagram" and crab["flag"] is None and crab["lat"] is not None, crab
+        assert bestia["source"] == "arcgis" and bestia["query"] == "Bestia, Los Angeles" and bestia["lat"], bestia
+        assert gjelina["flag"] == "AMBIGUOUS" and gjelina["lat"] is None, gjelina
+        assert gjelina["query"] == "Gjelina, Los Angeles", "kept, so it is not asked again"
+        assert fm["lat"] == 25.08, "not a rescue pin, not the rescue's to take back"
+        assert asked.asked == ["Bestia, Los Angeles"]
+        # a second run asks nothing and changes nothing
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.rescue_unpinned(conn, sleep=0, metro_limit=None)
+        assert asked.asked == ["Bestia, Los Angeles"] and row("bestia|") == bestia
 
 
 if __name__ == "__main__":

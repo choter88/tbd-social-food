@@ -427,6 +427,12 @@ TOWN_KM, CITY_KM = 10.0, 30.0
 # metro". resolve()'s three would hide a chain's fourth branch.
 METRO_MAX = 10
 
+# What the extractor calls a chain's reel: fast food, and a grocery find. The
+# geocoder lists a chain's branches under labels of their own ("Checkers",
+# where we asked for "Checkers & Rally's"), so "only one in the metro" is no
+# test for one; a place with no city whose reels are these stays AMBIGUOUS.
+CHAIN_TYPES = ("fast_food", "grocery_find")
+
 # Words that say what kind of place, not which: "Kabuki Japanese Restaurant"
 # is the "Kabuki Restaurant Huntington Beach" its creator tagged.
 KIND = {"japanese", "korean", "thai", "chinese", "mexican", "indian", "italian",
@@ -447,7 +453,7 @@ def _compact(s: str | None) -> str:
     return re.sub(r"[\W_]+", "", unicodedata.normalize("NFKC", s or "").casefold())
 
 
-def same_name(ours: str, theirs: str, native: str | None = None) -> bool:
+def same_name(ours: str, theirs: str, native: str | None = None, exact: bool = False) -> bool:
     """Are two names one restaurant? Strict, where names_agree is lenient.
 
     names_agree asks only whether two names share a word, which is right for
@@ -458,6 +464,12 @@ def same_name(ours: str, theirs: str, native: str | None = None) -> bool:
     "Baekjeong Lynnwood"; "Crab N Spice" is not "Crab N Grab"), or the two
     are one string but for spaces ("Pas Joli", "Pasjoli"), or our name in its
     own script is inside theirs ("豊田屋" in "あんこう鍋・白子鍋 豊田屋").
+
+    That fits a tag, which the creator chose for this reel. A geocoder's
+    search hit has no such claim -- asked for "Aki Boulangerie" it offers "La
+    Boulangerie", and for "John Baker" a dentist, "John Baker DDS" -- so to
+    take one, `exact` wants the same distinctive words, none extra on
+    either side.
     """
     nat = _compact(native)
     if len(nat) >= 2 and re.search(r"[^\x00-\u024f]", nat) and nat in _compact(theirs):
@@ -466,6 +478,8 @@ def same_name(ours: str, theirs: str, native: str | None = None) -> bool:
     if a and a == b:
         return True
     mine, other = _words(ours), _words(theirs)
+    if exact:
+        return bool(mine) and mine == other
     return bool(mine and other and (mine <= other or other <= mine))
 
 
@@ -730,11 +744,15 @@ class Corpus:
         name in that metro's town, METRO_MAX candidates deep. Two businesses
         by the name within RADIUS_KM -- or two pins by it in the corpus --
         are branches we can't tell apart, so the place stays AMBIGUOUS, now
-        with the query that showed it. With a tagged spot, the one business
+        with the query that showed it; so does a chain's reel (CHAIN_TYPES),
+        unasked. The one business is taken only if its name is ours exactly
+        (same_name's `exact`). With a tagged spot, the one business
         must be at that spot (or there must be none, the tag being the only
         branch anyone knows of), and the geocoder's record is taken over the
         tag's when it clears evaluate(): it has a street address.
         """
+        if any(m.get("content") in CHAIN_TYPES for m in mentions):
+            return None
         hit = self.tagged_spot(name, mentions)
         spot, posts = hit if hit else (None, set())
         metros = [self.metro(m) for m in mentions if m["post"] not in posts]
@@ -771,8 +789,9 @@ class Corpus:
             if km(mid["lat"], mid["lon"], lat, lon) > RADIUS_KM:
                 continue
             if not any(km(lat, lon, *s) <= SAME_SPOT_KM for s in spots):
-                spots.append((lat, lon))
-            best = best or evaluate(cand, name)
+                spots.append((lat, lon))      # a branch, by the loose test...
+            if not best and same_name(name, (attrs.get("Match_addr") or "").split(",")[0], native, exact=True):
+                best = evaluate(cand, name)   # ...and ours, by the exact one
         unsure = {"flag": "AMBIGUOUS", "precision": "none", "query": query}
         if len(spots) > 1:
             return unsure
@@ -809,7 +828,8 @@ class Corpus:
 
         place: {name, city, flag, query}, as the places table has it.
         mentions: its mentions in each post's latest extraction, each {post,
-        type (mention_type), handle, native, tag (ig_tag())}. ask: whether
+        type (mention_type), content (content_type), handle, native, tag
+        (ig_tag())}, as db.mention_evidence reads them. ask: whether
         the geocoder may be asked. A place with a city is never asked again
         (resolve() did); one with none is asked once, and its query, kept
         whatever the answer, is what says it was.

@@ -380,15 +380,16 @@ def mention_evidence(conn: sqlite3.Connection) -> list[dict]:
     """Every mention in a post's latest extraction, with what geocode's rescue
     reads about its reel: who posted it, and its Instagram location tag.
 
-    Each is {key (its place_key), name, city, loc, native, type, post,
-    handle, tag (geocode.ig_tag(), or None)}.
+    Each is {key (its place_key), name, city, loc, native, type
+    (mention_type), content (the extraction's content_type), post, handle,
+    tag (geocode.ig_tag(), or None)}.
     """
     from .geocode import ig_tag, place_key
 
     rows = conn.execute(
         """SELECT m.restaurant_name AS name, m.city AS city, m.location_text AS loc,
                   m.restaurant_name_native AS native, m.mention_type AS type,
-                  p.id AS post, p.reviewer_handle AS reviewer,
+                  e.content_type AS content, p.id AS post, p.reviewer_handle AS reviewer,
                   CASE WHEN json_valid(p.raw_metadata)
                        THEN json_extract(p.raw_metadata, '$.channel') END AS channel,
                   CASE WHEN json_valid(p.raw_metadata)
