@@ -175,6 +175,17 @@ caffeinate -i ./backup.sh >> backup.log 2>&1 &
 ingest prune --dry-run
 ingest prune
 
+# shrink reels.db (one-time, for reels fetched before schema v16; new ones
+# are stored slim): drops the creator's timeline, the signed CDN URLs and the
+# DASH manifest from each stored raw_metadata and fills posts.username,
+# full_name and location_*. Safe beside a running `ingest run`, and to
+# interrupt and rerun. The nightly snapshot shrinks at once; the file only
+# with --vacuum, which needs ~2x the remaining data free and holds the
+# database while it runs (~20s), so do that while the run sleeps.
+ingest slim-metadata --dry-run
+ingest slim-metadata
+ingest slim-metadata --vacuum
+
 # rows for the validation tracker's T1_Extraction tab (Google Sheets):
 # copies predictions to the clipboard; paste into the first empty "#" cell
 # and Sheets splits the columns automatically
@@ -231,8 +242,17 @@ durable still commits as it goes -- URLs appended and the watermark recorded
 per creator, posts per reel -- so a killed run loses only the bout in
 flight. `collect` and `batch` remain available and unchanged for one-offs.
 
-The creator plan is rebuilt every morning, so a run that spans days
-revisits the whole roster daily rather than draining the pool after day one.
+The creator plan is rebuilt every morning, so a run that spans days keeps
+revisiting the roster rather than draining the pool after day one. It holds
+only the creators likely to have posted since the last visit: one new reel
+expected (their reels a day over the last 60 days, times the days since we
+looked), but never twice in a day and never more than 14 days apart.
+Never-harvested creators are always in it. Re-scrolling everyone daily meant
+58% of profile visits found nothing (2026-10-15), all on the logged-in
+account; this cuts the plan from 351 creators to about 100. `ingest status`
+prints how many the next plan holds. `REVISIT_MIN_DAYS`/`REVISIT_MAX_DAYS` and
+`REVISIT_WINDOW_DAYS` in `.env` tune it; `REVISIT_MAX_DAYS=1` is the old
+daily re-scroll.
 
 Bouts on their own still describe someone who never puts the phone down, so
 every 3.5-5h the run stops for 45-75 minutes, and it keeps a person's hours:
@@ -485,7 +505,7 @@ real point on a real business, and everything declined is recorded as a
 |---|---|
 | *(none)* | resolved cleanly |
 | `NAME_DIFFERS` | resolved, but the matched name doesn't share a word with ours — **kept with coordinates**, needs review |
-| `AMBIGUOUS` | not enough to identify a branch (no city), so we never asked |
+| `AMBIGUOUS` | not enough to identify a branch (no city): never asked, or asked in its creator's metro and found more than one (`query` says what was asked) |
 | `LOW_SCORE` | the geocoder had candidates; none cleared the bar |
 | `NOT_FOUND` | the geocoder had nothing |
 
@@ -512,6 +532,64 @@ The guards, in the order they bite:
   practice the score distribution is sharply bimodal.
 - **x is longitude, y is latitude.** Asserted, because swapping them is the
   classic bug and it silently puts Los Angeles in Antarctica.
+
+**What that leaves unpinned gets a second look, from data we already have.**
+After the geocoder's pass, `ingest geocode` reads two things it never asks
+about for every `AMBIGUOUS`, `LOW_SCORE` and `NOT_FOUND` place
+(`geocode.Corpus.rescue`): the Instagram location tag on each reel
+(`$.ig.location` in `raw_metadata`: a page's name and a point, nothing else),
+and where the creator is based. Same rule, so each is taken only when nothing
+contradicts it:
+
+- **A reel's own tag is the creator's answer to "where is this".** Taken as
+  the pin (`source = 'instagram'`) when a reel *dedicated* to the place tagged
+  a business by the same name. "Same" is strict (`same_name`): all of one
+  name's distinctive words in the other ("Baekjeong" is "Baekjeong
+  Lynnwood"), one string but for spaces ("Pas Joli", "Pasjoli"), or our name
+  in its own script inside theirs. Sharing a word is not enough: "Crab N
+  Spice" is not "Crab N Grab".
+- **A town's tag is no pin.** A tag carries no type, and a city's page looks
+  like a restaurant's. A tag is a town when its name is a city the corpus
+  knows or ends in a state, a country or such a city ("Venice", "Koreatown,
+  Los Angeles"), or when most of the reels carrying it are about other
+  restaurants (a food hall, a night market; `shared_tags`).
+- **A place with a city** takes its tag only if the tag lies within 30 km of
+  a pin in that city, every other reel of it that has a tag is in the same
+  metro, and, if any reel did not tag this spot, the corpus knows no other
+  branch of the name nearby. This reads only the database, so it runs on
+  every place every night.
+- **A place with no city** is asked once (its `query` is kept, pinned or
+  not) in the one metro all its reels were in: each reel's tag; else the
+  city its other mentions name (a New Yorker's San Francisco reel that names
+  Celeste in passing is placed in San Francisco, or nowhere until one of its
+  places there is pinned); else, for a reel dedicated to the place, its
+  creator's home — the metro they were discovered for (`creators.city`) or,
+  before discovery recorded one, where most of their resolved places are. A
+  round-up is not placed by the home: it is as often a city guide from a
+  trip that never names the city ("20 must-eat restaurants in Philly"). A
+  reel we can't place, or reels in two metros, and it is not asked at all. Nor is a name the corpus has pinned
+  anywhere outside that metro (the key is the name alone, so that is a
+  restaurant its reels could as well be), nor a chain's (a reel the
+  extractor called `fast_food` or
+  `grocery_find`), since the geocoder lists a chain's branches under labels
+  of their own ("Checkers" for "Checkers & Rally's"). The geocoder is asked
+  for the businesses by that name nearest the metro's middle, ten deep — not
+  "name, town", which keeps to the one town: "Susie Cakes, Newport Beach"
+  lists one SusieCakes, "Susie Cakes" around Newport Beach three in Orange
+  County. The answer is taken only when it is the only business by that
+  name within 60 km, it lies within 30 km of where the reels were (of the
+  pins taken further out, three in four were wrong), and its name is ours
+  word for word: asked for "Aki Boulangerie" it offers "La Boulangerie", and
+  for "John Baker" a dentist. A chain's second branch keeps the place
+  `AMBIGUOUS`, and for counting branches a name run together counts too
+  ("Hechalou Xindian" is a He Cha Lou). With its own tag, that one business must be
+  at the tagged spot, or there must be none and the tag is the pin.
+  `--metro-limit` (300) caps how many are asked per run, most-reviewed
+  first; the first run has about four thousand.
+- **Such a pin is re-checked every run.** Its key has no city, so a reel
+  posted later under the same name joins it from anywhere; once one comes
+  from another metro or from someone we can't place, or a place by the same
+  name is resolved somewhere else, it goes back to `AMBIGUOUS`.
 
 **Misspelling correction is a side effect, not a spellchecker.** When the
 geocoder matches a garbled transcription to a real record, that record's

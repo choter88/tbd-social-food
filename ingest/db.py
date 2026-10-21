@@ -7,12 +7,20 @@ from pathlib import Path
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 
+# v16: the raw_metadata fields something reads, as posts columns (see
+# meta_fields), with their declared types for the migration.
+META_COLUMNS = (
+    ("username", "TEXT"), ("full_name", "TEXT"), ("location_pk", "TEXT"),
+    ("location_name", "TEXT"), ("location_lat", "REAL"), ("location_lng", "REAL"),
+)
+
 # Every column of posts except id. upsert_post() nulls out anything the caller
 # doesn't pass, so a --force redo can never mix old and new data in one row.
 POST_COLUMNS = (
     "url", "shortcode", "reviewer_handle", "upload_date", "duration_seconds",
     "caption", "transcript", "transcript_engine", "low_content", "status",
     "error", "fetched_at", "raw_metadata", "segments", "language",
+    *(c for c, _ in META_COLUMNS),
 )
 
 
@@ -50,8 +58,15 @@ def _add_column(conn: sqlite3.Connection, table: str, col: str, decl: str) -> No
 
 
 def connect() -> sqlite3.Connection:
+    from .geocode import place_key
+
     conn = sqlite3.connect(os.environ.get("REELS_DB", "reels.db"))
     conn.row_factory = sqlite3.Row
+    # places are keyed by geocode.place_key, which strips accents and
+    # punctuation; SQL that rebuilt it with lower(trim()) missed one pinned
+    # mention in five ("Moo's Café" is stored as "moo s cafe"). Join with
+    # place_key(m.restaurant_name, m.city) instead.
+    conn.create_function("place_key", 2, place_key, deterministic=True)
     conn.execute("PRAGMA foreign_keys = ON")
     # A run writes for hours while you query the same file to watch it. On
     # SQLite's defaults that is a race: readers block the writer and the
@@ -75,6 +90,13 @@ def connect() -> sqlite3.Connection:
         for table, col in LANGUAGE_COLUMNS:
             if table in tables:
                 _add_column(conn, table, col, "TEXT")
+    if 0 < version < 16:
+        # v16 promotes raw_metadata's handle, display name and location tag
+        # to posts columns, the same way: for every older file, idempotent.
+        # Only the columns -- filling them parses every stored blob, which
+        # is `ingest slim-metadata`'s job, in batches, not every connect's.
+        for col, decl in META_COLUMNS:
+            _add_column(conn, "posts", col, decl)
     if version == 0:
         conn.executescript(SCHEMA.read_text())
     elif version in (1, 2, 3, 4, 5):
@@ -123,6 +145,9 @@ def connect() -> sqlite3.Connection:
     elif version == 14:
         # v15 adds the embeds table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
+    elif version == 15:
+        # v16, the promoted metadata fields: their columns are added above.
+        conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
@@ -160,6 +185,119 @@ def upsert_post(conn: sqlite3.Connection, **fields) -> int:
     ).fetchone()[0]
     conn.commit()
     return post_id
+
+
+# What raw_metadata leaves out (v16): the parts that are big and that nothing
+# reads. Measured 2026-10-15 they made raw_metadata 80% of reels.db. Most are
+# signed CDN URLs, dead within days of the fetch: every rendition of the video
+# and its thumbnail, and the DASH manifest that lists them again. The rest is
+# the creator's own profile timeline -- other posts, with their media -- which
+# the reel page inlines into the post's user object, so every post repeated it.
+BULKY_META = ("formats", "thumbnails", "requested_formats", "requested_downloads")  # yt-dlp's
+BULKY_IG = ("image_versions2", "video_versions", "video_dash_manifest", "display_uri")
+BULKY_IG_USER = ("polaris_ordered_timeline_connection", "profile_pic_url",
+                 "profile_image_uri")
+
+
+def slim_meta(meta: dict) -> dict:
+    """`meta` without the BULKY_* keys. Everything else stays as fetched --
+    caption, tags, coauthors, location, music, counts -- in the same order,
+    so slimming a slimmed blob changes nothing."""
+    out = {k: v for k, v in meta.items() if k not in BULKY_META}
+    ig = out.get("ig")
+    if isinstance(ig, dict):
+        out["ig"] = ig = {k: v for k, v in ig.items() if k not in BULKY_IG}
+        if isinstance(ig.get("user"), dict):
+            ig["user"] = {k: v for k, v in ig["user"].items() if k not in BULKY_IG_USER}
+    return out
+
+
+def meta_fields(meta: dict) -> dict:
+    """The posts columns that come from a reel's metadata: the v16 fields read
+    out of it, and raw_metadata itself, slimmed. Both the fetch and
+    slim_posts write through this, so a backfilled row reads like a new one."""
+    ig = meta.get("ig") if isinstance(meta.get("ig"), dict) else {}
+    loc = ig.get("location") if isinstance(ig.get("location"), dict) else {}
+    pk = loc.get("pk")
+    return {
+        # yt-dlp's names, which reelpage.to_meta kept: 'channel' is the
+        # @username, 'uploader' the display name
+        "username": meta.get("channel"),
+        "full_name": meta.get("uploader"),
+        # Text, as Instagram sends the newer ones: 18 digits is past what a
+        # JavaScript number holds exactly (122097386270017030)
+        "location_pk": None if pk is None else str(pk),
+        "location_name": loc.get("name"),
+        "location_lat": loc.get("lat"),
+        "location_lng": loc.get("lng"),
+        "raw_metadata": json.dumps(slim_meta(meta)),
+    }
+
+
+def slim_posts(conn: sqlite3.Connection, batch: int = 200, dry_run: bool = False,
+               say=None) -> dict:
+    """Bring rows written before v16 in line with new ones: fill the v16
+    columns from raw_metadata and drop its bulky parts.
+
+    Safe beside a live `ingest run`. Each batch is read and rewritten inside
+    one short write transaction, so a row the run rewrites meanwhile is never
+    put back to what it held before, and the run's busy_timeout covers the
+    wait. Resumable: a row that is already slim compares equal and is left
+    alone, so a rerun -- after a kill, or for rows an older checkout wrote
+    since -- rewrites only what still needs it.
+
+    Returns {rows, changed, unreadable, before, after}: before/after are the
+    bytes of raw_metadata across the rows read.
+    """
+    if batch < 1:
+        raise ValueError(f"batch must be at least 1, not {batch}")
+    stats = {"rows": 0, "changed": 0, "unreadable": 0, "before": 0, "after": 0}
+    cols = [c for c, _ in META_COLUMNS] + ["raw_metadata"]
+    sets = ", ".join(f"{c} = :{c}" for c in cols)
+    # Without secure_delete a freed page keeps its old bytes, and the nightly
+    # snapshot (backup.sh: the backup API copies every page, free or not,
+    # then gzips) stays as big as before until a VACUUM. Zeroed, they gzip
+    # to nothing.
+    secure = conn.execute("PRAGMA secure_delete").fetchone()[0]
+    conn.execute("PRAGMA secure_delete = ON")
+    conn.commit()   # BEGIN IMMEDIATE cannot start inside an open transaction
+    last = 0
+    try:
+        while True:
+            if not dry_run:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    f"SELECT id, {', '.join(cols)} FROM posts "
+                    "WHERE id > ? AND raw_metadata IS NOT NULL ORDER BY id LIMIT ?",
+                    (last, batch)).fetchall()
+                todo = []
+                for r in rows:
+                    try:
+                        new = meta_fields(json.loads(r["raw_metadata"]))
+                    except ValueError:
+                        stats["unreadable"] += 1   # left exactly as it is
+                        continue
+                    stats["before"] += len(r["raw_metadata"].encode())
+                    stats["after"] += len(new["raw_metadata"].encode())
+                    if any(new[c] != r[c] for c in cols):
+                        todo.append({**new, "id": r["id"]})
+                if todo and not dry_run:
+                    conn.executemany(f"UPDATE posts SET {sets} WHERE id = :id", todo)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            stats["rows"] += len(rows)
+            stats["changed"] += len(todo)
+            if len(rows) < batch:
+                return stats
+            last = rows[-1]["id"]
+            if say and stats["rows"] % 5000 < batch:
+                say(f"  {stats['rows']} rows read, {stats['changed']} "
+                    f"{'to rewrite' if dry_run else 'rewritten'}")
+    finally:
+        conn.execute(f"PRAGMA secure_delete = {('OFF', 'ON', 'FAST')[secure]}")
 
 
 # Some reels never come back: deleted, restricted, or served without any
@@ -284,6 +422,19 @@ def creator_state(conn: sqlite3.Connection, handle: str) -> sqlite3.Row | None:
         "SELECT * FROM creators WHERE handle = ?", (handle,)).fetchone()
 
 
+def upload_dates(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """Every ingested reel's upload date (YYYY-MM-DD), per creator, oldest
+    first -- what a creator's posting rate is read from. One scan rather
+    than one query per handle: posts has no index on reviewer_handle."""
+    out: dict[str, list[str]] = {}
+    for handle, d in conn.execute(
+            "SELECT reviewer_handle, upload_date FROM posts "
+            "WHERE upload_date IS NOT NULL AND reviewer_handle IS NOT NULL "
+            "ORDER BY upload_date"):
+        out.setdefault(handle, []).append(d)
+    return out
+
+
 def record_creator_run(conn: sqlite3.Connection, handle: str, latest_shortcode,
                        found: int, at: str) -> None:
     """Save the watermark and counts for a collection run."""
@@ -364,6 +515,53 @@ def save_place(conn: sqlite3.Connection, key: str, name: str, city: str | None,
          got.get("flag"), got.get("query"), at),
     )
     conn.commit()
+
+
+def all_places(conn: sqlite3.Connection) -> list[dict]:
+    """Every places row, for geocode.corpus()."""
+    return [dict(r) for r in conn.execute(
+        """SELECT place_key, name, city, lat, lon, flag, query, source
+             FROM places""")]
+
+
+def creator_metros(conn: sqlite3.Connection) -> dict:
+    """{handle: metro slug} for every creator discovery recorded one for."""
+    return dict(conn.execute(
+        "SELECT handle, city FROM creators WHERE city IS NOT NULL AND city != ''").fetchall())
+
+
+def mention_evidence(conn: sqlite3.Connection) -> list[dict]:
+    """Every mention in a post's latest extraction, with what geocode's rescue
+    reads about its reel: who posted it, and its Instagram location tag.
+
+    Each is {key (its place_key), name, city, loc, native, type
+    (mention_type), content (the extraction's content_type), post, handle,
+    tag (geocode.ig_tag(), or None)}.
+    """
+    from .geocode import ig_tag, place_key
+
+    rows = conn.execute(
+        """SELECT m.restaurant_name AS name, m.city AS city, m.location_text AS loc,
+                  m.restaurant_name_native AS native, m.mention_type AS type,
+                  e.content_type AS content, p.id AS post, p.reviewer_handle AS reviewer,
+                  CASE WHEN json_valid(p.raw_metadata)
+                       THEN json_extract(p.raw_metadata, '$.channel') END AS channel,
+                  CASE WHEN json_valid(p.raw_metadata)
+                       THEN json_extract(p.raw_metadata, '$.ig.location') END AS tag
+             FROM mentions m
+             JOIN extractions e ON e.id = m.extraction_id
+             JOIN posts p ON p.id = e.post_id
+            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)
+              AND m.restaurant_name IS NOT NULL AND m.restaurant_name != ''""").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        channel, reviewer = d.pop("channel"), d.pop("reviewer")
+        d["handle"] = channel or reviewer    # yt-dlp's 'channel' is the @username, as cli._handle reads it
+        d["key"] = place_key(d["name"], d["city"])
+        d["tag"] = ig_tag(d["tag"])
+        out.append(d)
+    return out
 
 
 def places_for_contacts(conn: sqlite3.Connection) -> list[sqlite3.Row]:

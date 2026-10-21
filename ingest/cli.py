@@ -10,6 +10,7 @@ import random
 import re
 import tempfile
 import base64
+import bisect
 import sqlite3
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -115,7 +116,8 @@ def finish_one(conn, url: str, post: dict, src: Path, ts: str) -> None:
         duration_seconds=meta.get("duration"),
         caption=meta.get("description"),
         fetched_at=ts,
-        raw_metadata=json.dumps(meta),
+        # raw_metadata without its bulky parts, and the fields read out of it
+        **db.meta_fields(meta),
     )
 
     if wav is None:
@@ -590,11 +592,23 @@ def reextract_by_batch(conn, rows) -> None:
 DEFAULT_TYPES = ("restaurant_review", "fast_food", "grocery_find")
 
 
-def _handle(raw_metadata: str | None, reviewer_handle: str | None) -> str:
-    # for Instagram, yt-dlp puts the @username in 'channel'; 'uploader' is
-    # the display name and 'uploader_id' is a numeric account id
-    meta = json.loads(raw_metadata or "{}")
-    return f"@{meta['channel']}" if meta.get("channel") else (reviewer_handle or "")
+def _from_meta(col: str, key: str) -> str:
+    """SQL for a v16 posts column, falling back to the raw_metadata key it is
+    copied from: rows written before v16 hold it only there until `ingest
+    slim-metadata` has run. COALESCE stops at the column, so after that no
+    blob is parsed."""
+    return (f"COALESCE(p.{col}, CASE WHEN json_valid(p.raw_metadata) "
+            f"THEN json_extract(p.raw_metadata, '$.{key}') END)")
+
+
+USERNAME = _from_meta("username", "channel")
+FULL_NAME = _from_meta("full_name", "uploader")
+
+
+def _handle(username: str | None, reviewer_handle: str | None) -> str:
+    # posts.username is the @username (yt-dlp's 'channel'); reviewer_handle
+    # falls back to the display name when a post has none
+    return f"@{username}" if username else (reviewer_handle or "")
 
 
 def cmd_export(conn) -> None:
@@ -614,7 +628,7 @@ def cmd_export(conn) -> None:
     # tag) is theirs but nothing we extract maps to it
     signal = {"video": "screen", "caption": "caption", "audio": "audio", "none": ""}
     rows = conn.execute(
-        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata,
+        f"""SELECT p.id, p.url, p.reviewer_handle, {USERNAME} AS username,
                   m.restaurant_name, m.city, m.name_source
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
@@ -626,7 +640,7 @@ def cmd_export(conn) -> None:
         return
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
-        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        handle = _handle(r["username"], r["reviewer_handle"])
         out.writerow([r["id"], handle, r["url"],
                       signal.get(r["name_source"] or "none", ""),
                       r["restaurant_name"] or "", r["city"] or ""])
@@ -651,16 +665,15 @@ def cmd_export_roster(conn, roster_file: str | None, min_places: int) -> None:
     """
     counts = {}
     rows = conn.execute(
-        """SELECT p.raw_metadata, p.reviewer_handle, pl.place_key
+        f"""SELECT {USERNAME} AS username, p.reviewer_handle, pl.place_key
              FROM posts p
              JOIN extractions e ON e.post_id = p.id
                   AND e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
              JOIN mentions m ON m.extraction_id = e.id
-             JOIN places pl ON pl.place_key =
-                  lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+             JOIN places pl ON pl.place_key = place_key(m.restaurant_name, m.city)
             WHERE pl.lat IS NOT NULL""").fetchall()
     for r in rows:
-        h = _handle(r["raw_metadata"], r["reviewer_handle"]).lstrip("@")
+        h = _handle(r["username"], r["reviewer_handle"]).lstrip("@")
         if h:
             counts.setdefault(h, set()).add(r["place_key"])
 
@@ -691,9 +704,9 @@ def cmd_export_names(conn, roster_file: str | None, everyone: bool) -> None:
 
     The site keeps these in a hand-typed `const META = {...}` block and its
     build asserts that every indexed creator has one -- so adding creators
-    to the pipeline breaks that build until someone types 49 names. yt-dlp
-    already recorded each creator's real display name in raw_metadata, so
-    print the block instead of typing it.
+    to the pipeline breaks that build until someone types 49 names. Every
+    post already records its creator's real display name (posts.full_name),
+    so print the block instead of typing it.
 
     Falls back to the handle when Instagram gave no display name, which is
     better than a build failure and obvious enough to fix by hand.
@@ -707,24 +720,20 @@ def cmd_export_names(conn, roster_file: str | None, everyone: bool) -> None:
             return
         wanted = {h.lower() for h in read_handles([], str(path))}
     rows = conn.execute(
-        """SELECT reviewer_handle AS handle, raw_metadata
-             FROM posts
-            WHERE reviewer_handle IS NOT NULL AND reviewer_handle != ''
-              AND raw_metadata IS NOT NULL
-            GROUP BY reviewer_handle""").fetchall()
+        f"""SELECT p.reviewer_handle AS handle, {USERNAME} AS username,
+                   {FULL_NAME} AS full_name
+             FROM posts p
+            WHERE p.reviewer_handle IS NOT NULL AND p.reviewer_handle != ''
+              AND p.raw_metadata IS NOT NULL
+            GROUP BY p.reviewer_handle""").fetchall()
     seen = {}
     for r in rows:
-        try:
-            meta = json.loads(r["raw_metadata"])
-        except (TypeError, ValueError):
-            continue
-        # 'channel' is the @username, 'uploader' the display name. Key on
-        # channel: reviewer_handle sometimes holds the display name itself
-        # (older rows fell back to uploader when channel was absent).
-        handle = meta.get("channel") or r["handle"]
+        # Key on the @username: reviewer_handle sometimes holds the display
+        # name itself (older rows fell back to it when there was no username).
+        handle = r["username"] or r["handle"]
         if wanted is not None and handle.lower() not in wanted:
             continue
-        name = (meta.get("uploader") or "").strip() or handle
+        name = (r["full_name"] or "").strip() or handle
         seen.setdefault(handle, name)
     for handle in sorted(seen):
         name = seen[handle]
@@ -765,7 +774,7 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         where = f" AND e.content_type IN ({','.join('?' * len(wanted))})"
         args = tuple(wanted)
     rows = conn.execute(
-        f"""SELECT p.id AS post_id, p.url, p.reviewer_handle, p.raw_metadata,
+        f"""SELECT p.id AS post_id, p.url, p.reviewer_handle, {USERNAME} AS username,
                   p.upload_date, e.honesty_score, e.sponsorship_disclosed,
                   e.content_type, m.id AS mention_id,
                   m.restaurant_name, m.location_text, m.city, m.dishes,
@@ -814,7 +823,7 @@ def cmd_export_json(conn, types: str | None = None) -> None:
 
     out = [{
         "post_id": r["post_id"],
-        "reviewer": _handle(r["raw_metadata"], r["reviewer_handle"]),
+        "reviewer": _handle(r["username"], r["reviewer_handle"]),
         "url": r["url"],
         "upload_date": r["upload_date"],
         "content_type": r["content_type"],
@@ -877,7 +886,7 @@ def cmd_export_verdicts(conn) -> None:
     you watch). Everything else needs a human watch.
     """
     rows = conn.execute(
-        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata, m.dishes
+        f"""SELECT p.id, p.url, p.reviewer_handle, {USERNAME} AS username, m.dishes
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
            JOIN mentions m ON m.extraction_id = e.id
@@ -889,7 +898,7 @@ def cmd_export_verdicts(conn) -> None:
         return
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
-        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        handle = _handle(r["username"], r["reviewer_handle"])
         n_dishes = len(json.loads(r["dishes"] or "[]"))
         out.writerow([r["id"], r["url"], handle, n_dishes])
     print(f"{len(rows)} rows for T1b_Verdicts (# is the post id; only # / Post URL / "
@@ -905,7 +914,7 @@ def cmd_export_lists(conn) -> None:
     own count of roundup mentions for that post) get filled.
     """
     rows = conn.execute(
-        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata,
+        f"""SELECT p.id, p.url, p.reviewer_handle, {USERNAME} AS username,
                   COUNT(m.id) AS n_places
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
@@ -919,7 +928,7 @@ def cmd_export_lists(conn) -> None:
         return
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
-        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        handle = _handle(r["username"], r["reviewer_handle"])
         out.writerow([r["id"], r["url"], handle, r["n_places"]])
     print(f"{len(rows)} rows for T1c_Lists (# is the post id; only # / Post URL / "
           f"Creator / Places extracted are filled — the rest needs a human watch)",
@@ -1245,6 +1254,82 @@ def build_plan(conn, handles: list[str], limit: int | None,
     return plan, fresh
 
 
+# How often `ingest run` revisits a creator: once about one new reel is
+# expected (posting rate x days since the last visit), but never twice in a
+# day and never less than every two weeks -- a dormant creator can start
+# again. Re-scrolling the whole roster daily meant 58% of profile visits
+# found nothing new (measured 2026-10-15), all on the logged-in account,
+# the one identity we cannot replace. The rate is read over the last
+# REVISIT_WINDOW_DAYS. REVISIT_MAX_DAYS=1 brings back the daily re-scroll.
+REVISIT_MIN_DAYS, REVISIT_MAX_DAYS, REVISIT_WINDOW_DAYS = 1, 14, 60
+
+
+def revisit_bounds() -> tuple[float, float, float]:
+    """(min days, max days, rate window), read when called: .env is loaded
+    in main(), after this module is imported."""
+    env = lambda k, d: float(os.environ.get(k, d))
+    return (env("REVISIT_MIN_DAYS", REVISIT_MIN_DAYS),
+            env("REVISIT_MAX_DAYS", REVISIT_MAX_DAYS),
+            env("REVISIT_WINDOW_DAYS", REVISIT_WINDOW_DAYS))
+
+
+def posting_rate(dates: list[str], until: date, window: float) -> float:
+    """Reels a day over the `window` days up to `until`, the last visit --
+    all we know of, so a creator not seen for ten days is not diluted by
+    ten unseen ones. `dates` are YYYY-MM-DD, oldest first.
+
+    A creator first harvested inside the window is covered only as far back
+    as that pass reached (FIRST_RUN_LIMIT reels), so the span starts at
+    their oldest reel instead: otherwise 50 reels in 25 days reads as 50/60.
+    """
+    start = until - timedelta(days=window)
+    if dates and dates[0] > start.isoformat():
+        start = date.fromisoformat(dates[0])
+    n = len(dates) - bisect.bisect_left(dates, start.isoformat())
+    return n / max((until - start).days, 1)
+
+
+def revisit_why(rate: float, elapsed: int, lo: float, hi: float) -> str | None:
+    """Why a creator seen `elapsed` days ago is due again, or None if not."""
+    if elapsed >= hi:
+        return "ceiling"
+    if elapsed >= lo and rate * elapsed >= 1:
+        return "expected"
+    return None
+
+
+def due_creators(conn, handles: list[str], today: date | None = None) -> dict[str, str]:
+    """The handles worth visiting on `today` (default: today), in roster
+    order, each mapped to why: "new" (never harvested), "expected" (about
+    one new reel by now) or "ceiling" (REVISIT_MAX_DAYS since the last
+    visit). Days are counted in calendar days, local time: the plan is drawn
+    once each morning, so yesterday afternoon's visit is one day ago."""
+    today = today or date.today()
+    lo, hi, window = revisit_bounds()
+    uploads = db.upload_dates(conn)
+    due = {}
+    for h in handles:
+        row = db.creator_state(conn, h)
+        # a row with no last_run_at is a kept candidate never scrolled
+        if row is None or not row["last_run_at"]:
+            due[h] = "new"
+            continue
+        last = datetime.fromisoformat(row["last_run_at"]).astimezone().date()
+        why = revisit_why(posting_rate(uploads.get(h, []), last, window),
+                          (today - last).days, lo, hi)
+        if why:
+            due[h] = why
+    return due
+
+
+def daily_plan(conn, handles: list[str], today: date | None = None) -> list[tuple]:
+    """One day's (handle, limit) plan for `ingest run`: the due creators
+    only, shuffled."""
+    plan, _ = build_plan(conn, list(due_creators(conn, handles, today)), None)
+    random.shuffle(plan)
+    return plan
+
+
 def read_handles(handles: list[str], from_file: str | None) -> list[str]:
     if from_file:
         lines = Path(from_file).read_text().splitlines()
@@ -1418,12 +1503,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str
         print(f"no creators in {from_file}", file=sys.stderr)
         return
 
-    def fresh_plan() -> list[tuple]:
-        plan, _ = build_plan(conn, handles, None)
-        random.shuffle(plan)
-        return plan
-
-    plan = fresh_plan()
+    # only the creators likely to have posted since we last looked
+    plan = daily_plan(conn, handles)
     known = known_for_catchup(conn, path)
     # The reels whose embed pages the bouts check, refreshed each morning.
     pub = load_published(published) if published else frozenset()
@@ -1433,8 +1514,9 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str
     pool = pending_urls(conn, path)
     random.shuffle(pool)
     retries = {u for u in pool if db.fetch_failed_before(conn, fetch.parse_shortcode(u) or u)}
-    print(f"{len(plan)} creators to visit, {len(pool)} urls already waiting "
-          f"({len(retries)} of them retries)", file=sys.stderr)
+    print(f"{len(plan)} creators to visit ({len(handles) - len(plan)} not due), "
+          f"{len(pool)} urls already waiting ({len(retries)} of them retries)",
+          file=sys.stderr)
 
     urls_file = Path(path)
     bout = fetched_total = 0
@@ -1458,9 +1540,10 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str
         session_start, session_len = time.monotonic(), new_session()
         # A run can span days; without this the roster is visited once and
         # every later day only drains the pool.
-        plan, known = fresh_plan(), known_for_catchup(conn, path)
+        plan, known = daily_plan(conn, handles), known_for_catchup(conn, path)
         pub = load_published(published) if published else frozenset()
-        print(f"--- new day: {len(plan)} creators to visit ---", file=sys.stderr)
+        print(f"--- new day: {len(plan)} creators to visit "
+              f"({len(handles) - len(plan)} not due) ---", file=sys.stderr)
 
     print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
     try:
@@ -1538,8 +1621,10 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str
     prune_batch_file(conn, path)
 
 
-def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
-    """Resolve distinct restaurants to coordinates.
+def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float,
+                metro_limit: int | None = None) -> None:
+    """Resolve distinct restaurants to coordinates, then rescue what that
+    left unpinned from the corpus's own evidence (rescue_unpinned).
 
     Sequential and rate-limited (ArcGIS throttles hard under parallel load),
     and every result is committed as it lands so a killed run keeps what it
@@ -1548,9 +1633,14 @@ def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
     todo = db.places_to_geocode(conn, redo)
     if limit:
         todo = todo[:limit]
-    if not todo:
+    if todo:
+        resolve_places(conn, todo, sleep)
+    else:
         print("nothing to geocode — every place is already resolved")
-        return
+    rescue_unpinned(conn, sleep, metro_limit)
+
+
+def resolve_places(conn, todo: list[dict], sleep: float) -> None:
     print(f"{len(todo)} places to resolve (most-reviewed first)")
     counts, anchors = {}, {}   # anchors: city -> centroid, fetched once each
     # what the corpus says each city name means, for texts that do not say
@@ -1572,6 +1662,54 @@ def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
         else:
             print(f"  [{i}/{len(todo)}] {p['name']}: {got.get('flag')}")
     print("\n" + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+
+
+def rescue_unpinned(conn, sleep: float, metro_limit: int | None) -> None:
+    """Second chances for AMBIGUOUS, LOW_SCORE and NOT_FOUND places, from
+    the Instagram location tags on their reels and where their creators are
+    based (geocode.Corpus.rescue).
+
+    A place with a city is checked against its tags from the database alone,
+    on every run. One with no city costs a geocoder request, asked once per
+    place (its query is recorded, pinned or not), and at most `metro_limit`
+    of them a run, most-reviewed first: the first run has thousands to ask,
+    and a night's publish should not wait on all of them.
+    """
+    places = db.all_places(conn)
+    mentions = db.mention_evidence(conn)
+    corpus = geocode.corpus(places, mentions, db.creator_metros(conn))
+    by_key = collections.defaultdict(list)
+    for m in mentions:
+        by_key[m["key"]].append(m)
+    todo = sorted((p for p in places if p["flag"] in geocode.RESCUE_FLAGS and by_key[p["place_key"]]),
+                  key=lambda p: -len(by_key[p["place_key"]]))
+    print(f"\nrescue: {len(todo)} unpinned places, {len(corpus.homes)} creators with a home")
+    counts, asked = collections.Counter(), 0
+    for p in todo:
+        ask = metro_limit is None or asked < metro_limit
+        got = corpus.rescue(p, by_key[p["place_key"]], ask=ask, sleep=sleep)
+        if got is None:
+            continue
+        if not p["city"]:
+            asked += 1
+        db.save_place(conn, p["place_key"], p["name"], p["city"], got, now_iso())
+        how = f"pinned via {got['source']}" if got.get("lat") is not None else "asked, still AMBIGUOUS"
+        counts[how] += 1
+        if got.get("lat") is not None:
+            print(f"  {p['name']} ({p['flag']}) -> {got['lat']:.5f},{got['lon']:.5f}: {got['query']}")
+    # a pin with no city is this pass's own: resolve() never makes one (not
+    # even under a key with no city in it -- "台北" normalizes to nothing, and
+    # resolve() asked with it). Something since found elsewhere takes it back.
+    for p in places:
+        ms = by_key[p["place_key"]]
+        if p["lat"] is not None and not p["city"] and ms and not corpus.holds(p["name"], p, ms):
+            db.save_place(conn, p["place_key"], p["name"], None,
+                          {"flag": "AMBIGUOUS", "precision": "none", "query": p["query"]}, now_iso())
+            counts["unpinned again: something elsewhere"] += 1
+            print(f"  {p['name']}: unpinned, a reel of it or a pin by its name is elsewhere")
+    capped = metro_limit is not None and asked >= metro_limit
+    print("rescue: " + (", ".join(f"{k}: {v}" for k, v in sorted(counts.items())) or "nothing new")
+          + (f" (stopped asking at --metro-limit {metro_limit})" if capped else ""))
 
 
 def cmd_contacts(conn, limit: int | None, sleep: float) -> None:
@@ -1652,6 +1790,60 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool, everything: bool = False)
         os.utime(marker, (cutoff, cutoff))
 
 
+def cmd_slim_metadata(conn, dry_run: bool, batch: int, vacuum: bool) -> None:
+    """Shrink reels.db: drop the bulky parts of every stored raw_metadata and
+    fill the v16 columns from it (db.slim_posts). New reels are stored slim
+    already; this is the one-time catch-up for the rest, safe beside a live
+    `ingest run` and safe to interrupt and rerun.
+
+    The file itself only gets smaller with --vacuum. Without it the freed
+    pages are reused by new rows, and they are zeroed (secure_delete), so
+    the gzipped nightly snapshot shrinks anyway.
+    """
+    path = Path(conn.execute("PRAGMA database_list").fetchone()["file"])
+
+    def on_disk() -> int:
+        wal = path.with_name(path.name + "-wal")
+        return path.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
+
+    start, t = on_disk(), time.time()
+    s = db.slim_posts(conn, batch, dry_run, say=lambda m: print(m, flush=True))
+    print(f"{s['rows']} posts with metadata, {s['changed']} "
+          f"{'would be ' if dry_run else ''}rewritten in {time.time() - t:.0f}s: "
+          f"raw_metadata {s['before'] / 1e6:.0f} MB -> {s['after'] / 1e6:.0f} MB")
+    if s["unreadable"]:
+        print(f"{s['unreadable']} rows hold metadata that is not JSON -- left as they are")
+    if dry_run:
+        print("dry run — rerun without --dry-run to rewrite")
+        return
+    page = conn.execute("PRAGMA page_size").fetchone()[0]
+    free = conn.execute("PRAGMA freelist_count").fetchone()[0] * page
+    used = conn.execute("PRAGMA page_count").fetchone()[0] * page - free
+    if not vacuum:
+        print(f"{free / 1e6:.0f} MB of {path.name} is free pages now; new rows "
+              f"reuse them. --vacuum gives them back to the disk")
+        return
+    # VACUUM writes a fresh copy of the live data to a temp file, then all of
+    # it again through the WAL: about twice the data, free, until it is done.
+    spare = shutil.disk_usage(path.parent).free
+    if spare < 2 * used:
+        print(f"not vacuuming: needs ~{2 * used / 1e9:.1f} GB free, "
+              f"{spare / 1e9:.1f} GB is")
+        return
+    # Holds the write lock throughout: a writer that waits longer than its
+    # busy_timeout (30s) fails its write. Run it while `ingest run` sleeps.
+    t = time.time()
+    try:
+        conn.execute("VACUUM")
+    except sqlite3.OperationalError as e:
+        print(f"could not vacuum ({e}) -- the rewrite is done; rerun with --vacuum")
+        return
+    # the new copy sits in the WAL until a checkpoint moves it into the file
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    print(f"vacuumed in {time.time() - t:.0f}s: {path.name} "
+          f"{start / 1e9:.2f} GB -> {on_disk() / 1e9:.2f} GB")
+
+
 def cmd_export_places(conn) -> None:
     """Geocoded places as TSV, in the shape the nomnom prototype's
     export_db.py already reads (geo_resolved.tsv and friends).
@@ -1695,8 +1887,7 @@ def cmd_export_places(conn) -> None:
 MAPPED = """AND EXISTS (
         SELECT 1 FROM mentions m
           JOIN extractions e2 ON e2.id = m.extraction_id
-          JOIN places pl ON pl.place_key =
-               lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+          JOIN places pl ON pl.place_key = place_key(m.restaurant_name, m.city)
          WHERE e2.post_id = p.id
            AND e2.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
            AND pl.lat IS NOT NULL)"""
@@ -2457,6 +2648,21 @@ def cmd_status(conn) -> None:
     elif pending:
         print(f"pending: {pending} urls, nothing fetched in the last 6h -- no pace to estimate from")
 
+    # What the next `ingest run` plan visits, against the old rule of
+    # re-scrolling the whole roster daily. The plan is drawn at wake-up, so
+    # once today's is drawn this shows tomorrow's -- exact in the evening,
+    # an overcount during the day while today's visits are still going.
+    if Path("creators.txt").exists():
+        handles = read_handles([], "creators.txt")
+        now = datetime.now()
+        on = now.date() + timedelta(days=now.hour + now.minute / 60 >= pace.WAKE_RANGE[1])
+        due = due_creators(conn, handles, on)
+        why = collections.Counter(due.values())
+        print(f"revisits on {on}: {len(due)} of {len(handles)} creators due "
+              f"(old rule: all {len(handles)}) -- {why['expected']} expecting a "
+              f"new reel, {why['ceiling']} at the {revisit_bounds()[1]:g}-day "
+              f"ceiling, {why['new']} never harvested")
+
     # Geocoding and contacts are pipeline stages now, so status should say
     # how far along they are -- "what is ready to publish" is mostly this.
     todo = len(db.places_to_geocode(conn))
@@ -2490,8 +2696,7 @@ def cmd_status(conn) -> None:
     mapped = conn.execute(
         """SELECT COUNT(*) FROM mentions m
              JOIN extractions e ON e.id = m.extraction_id
-             JOIN places p ON p.place_key =
-                  lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+             JOIN places p ON p.place_key = place_key(m.restaurant_name, m.city)
             WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)
               AND p.lat IS NOT NULL""").fetchone()[0]
     total_m = conn.execute(
@@ -2555,6 +2760,10 @@ def main() -> None:
                    help="re-resolve places already resolved")
     p.add_argument("--sleep", type=float, default=1.1,
                    help="seconds between requests (default: %(default)s)")
+    p.add_argument("--metro-limit", type=int, default=300,
+                   help="places with no city to ask the geocoder about in their "
+                        "creator's metro, at most, this run (default: %(default)s; "
+                        "each is asked once)")
 
     p = sub.add_parser("contacts",
                        help="phone/website from OpenStreetMap for exact-address "
@@ -2631,6 +2840,18 @@ def main() -> None:
                    help="with --videos: the site's built index. Only reels on "
                         "it must have their dish frames before the video goes; "
                         "a reel off the map can be framed from its archive later")
+
+    p = sub.add_parser("slim-metadata",
+                       help="drop the bulky parts of stored raw_metadata and "
+                            "fill the v16 columns from it; safe beside a live run")
+    p.add_argument("--dry-run", action="store_true",
+                   help="report how much would be freed without rewriting anything")
+    p.add_argument("--batch", type=int, default=200,
+                   help="rows per committed transaction (default 200)")
+    p.add_argument("--vacuum", action="store_true",
+                   help="then VACUUM, so the file itself shrinks. Needs about "
+                        "twice the remaining data free, and holds the database "
+                        "while it runs -- do it while `ingest run` sleeps")
 
     sub.add_parser("export",
                    help="TSV for the validation tracker's T1_Extraction tab "
@@ -2812,7 +3033,7 @@ def main() -> None:
         elif args.cmd == "status":
             cmd_status(conn)
         elif args.cmd == "geocode":
-            cmd_geocode(conn, args.limit, args.redo, args.sleep)
+            cmd_geocode(conn, args.limit, args.redo, args.sleep, args.metro_limit)
         elif args.cmd == "contacts":
             cmd_contacts(conn, args.limit, args.sleep)
         elif args.cmd == "shrink":
@@ -2826,6 +3047,8 @@ def main() -> None:
             cmd_prune(conn, args.dry_run, args.videos, args.published, args.archive)
         elif args.cmd == "prune-urls":
             prune_urls(conn, args.file, args.keep, args.dry_run)
+        elif args.cmd == "slim-metadata":
+            cmd_slim_metadata(conn, args.dry_run, args.batch, args.vacuum)
         elif args.cmd == "export":
             cmd_export(conn)
         elif args.cmd == "export-verdicts":
