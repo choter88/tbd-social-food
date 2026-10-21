@@ -111,7 +111,8 @@ def finish_one(conn, url: str, post: dict, src: Path, ts: str) -> None:
         duration_seconds=meta.get("duration"),
         caption=meta.get("description"),
         fetched_at=ts,
-        raw_metadata=json.dumps(meta),
+        # raw_metadata without its bulky parts, and the fields read out of it
+        **db.meta_fields(meta),
     )
 
     if wav is None:
@@ -586,11 +587,23 @@ def reextract_by_batch(conn, rows) -> None:
 DEFAULT_TYPES = ("restaurant_review", "fast_food", "grocery_find")
 
 
-def _handle(raw_metadata: str | None, reviewer_handle: str | None) -> str:
-    # for Instagram, yt-dlp puts the @username in 'channel'; 'uploader' is
-    # the display name and 'uploader_id' is a numeric account id
-    meta = json.loads(raw_metadata or "{}")
-    return f"@{meta['channel']}" if meta.get("channel") else (reviewer_handle or "")
+def _from_meta(col: str, key: str) -> str:
+    """SQL for a v15 posts column, falling back to the raw_metadata key it is
+    copied from: rows written before v15 hold it only there until `ingest
+    slim-metadata` has run. COALESCE stops at the column, so after that no
+    blob is parsed."""
+    return (f"COALESCE(p.{col}, CASE WHEN json_valid(p.raw_metadata) "
+            f"THEN json_extract(p.raw_metadata, '$.{key}') END)")
+
+
+USERNAME = _from_meta("username", "channel")
+FULL_NAME = _from_meta("full_name", "uploader")
+
+
+def _handle(username: str | None, reviewer_handle: str | None) -> str:
+    # posts.username is the @username (yt-dlp's 'channel'); reviewer_handle
+    # falls back to the display name when a post has none
+    return f"@{username}" if username else (reviewer_handle or "")
 
 
 def cmd_export(conn) -> None:
@@ -610,7 +623,7 @@ def cmd_export(conn) -> None:
     # tag) is theirs but nothing we extract maps to it
     signal = {"video": "screen", "caption": "caption", "audio": "audio", "none": ""}
     rows = conn.execute(
-        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata,
+        f"""SELECT p.id, p.url, p.reviewer_handle, {USERNAME} AS username,
                   m.restaurant_name, m.city, m.name_source
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
@@ -622,7 +635,7 @@ def cmd_export(conn) -> None:
         return
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
-        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        handle = _handle(r["username"], r["reviewer_handle"])
         out.writerow([r["id"], handle, r["url"],
                       signal.get(r["name_source"] or "none", ""),
                       r["restaurant_name"] or "", r["city"] or ""])
@@ -647,7 +660,7 @@ def cmd_export_roster(conn, roster_file: str | None, min_places: int) -> None:
     """
     counts = {}
     rows = conn.execute(
-        """SELECT p.raw_metadata, p.reviewer_handle, pl.place_key
+        f"""SELECT {USERNAME} AS username, p.reviewer_handle, pl.place_key
              FROM posts p
              JOIN extractions e ON e.post_id = p.id
                   AND e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
@@ -656,7 +669,7 @@ def cmd_export_roster(conn, roster_file: str | None, min_places: int) -> None:
                   lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
             WHERE pl.lat IS NOT NULL""").fetchall()
     for r in rows:
-        h = _handle(r["raw_metadata"], r["reviewer_handle"]).lstrip("@")
+        h = _handle(r["username"], r["reviewer_handle"]).lstrip("@")
         if h:
             counts.setdefault(h, set()).add(r["place_key"])
 
@@ -687,9 +700,9 @@ def cmd_export_names(conn, roster_file: str | None, everyone: bool) -> None:
 
     The site keeps these in a hand-typed `const META = {...}` block and its
     build asserts that every indexed creator has one -- so adding creators
-    to the pipeline breaks that build until someone types 49 names. yt-dlp
-    already recorded each creator's real display name in raw_metadata, so
-    print the block instead of typing it.
+    to the pipeline breaks that build until someone types 49 names. Every
+    post already records its creator's real display name (posts.full_name),
+    so print the block instead of typing it.
 
     Falls back to the handle when Instagram gave no display name, which is
     better than a build failure and obvious enough to fix by hand.
@@ -703,24 +716,20 @@ def cmd_export_names(conn, roster_file: str | None, everyone: bool) -> None:
             return
         wanted = {h.lower() for h in read_handles([], str(path))}
     rows = conn.execute(
-        """SELECT reviewer_handle AS handle, raw_metadata
-             FROM posts
-            WHERE reviewer_handle IS NOT NULL AND reviewer_handle != ''
-              AND raw_metadata IS NOT NULL
-            GROUP BY reviewer_handle""").fetchall()
+        f"""SELECT p.reviewer_handle AS handle, {USERNAME} AS username,
+                   {FULL_NAME} AS full_name
+             FROM posts p
+            WHERE p.reviewer_handle IS NOT NULL AND p.reviewer_handle != ''
+              AND p.raw_metadata IS NOT NULL
+            GROUP BY p.reviewer_handle""").fetchall()
     seen = {}
     for r in rows:
-        try:
-            meta = json.loads(r["raw_metadata"])
-        except (TypeError, ValueError):
-            continue
-        # 'channel' is the @username, 'uploader' the display name. Key on
-        # channel: reviewer_handle sometimes holds the display name itself
-        # (older rows fell back to uploader when channel was absent).
-        handle = meta.get("channel") or r["handle"]
+        # Key on the @username: reviewer_handle sometimes holds the display
+        # name itself (older rows fell back to it when there was no username).
+        handle = r["username"] or r["handle"]
         if wanted is not None and handle.lower() not in wanted:
             continue
-        name = (meta.get("uploader") or "").strip() or handle
+        name = (r["full_name"] or "").strip() or handle
         seen.setdefault(handle, name)
     for handle in sorted(seen):
         name = seen[handle]
@@ -761,7 +770,7 @@ def cmd_export_json(conn, types: str | None = None) -> None:
         where = f" AND e.content_type IN ({','.join('?' * len(wanted))})"
         args = tuple(wanted)
     rows = conn.execute(
-        f"""SELECT p.id AS post_id, p.url, p.reviewer_handle, p.raw_metadata,
+        f"""SELECT p.id AS post_id, p.url, p.reviewer_handle, {USERNAME} AS username,
                   p.upload_date, e.honesty_score, e.sponsorship_disclosed,
                   e.content_type, m.id AS mention_id,
                   m.restaurant_name, m.location_text, m.city, m.dishes,
@@ -803,7 +812,7 @@ def cmd_export_json(conn, types: str | None = None) -> None:
 
     out = [{
         "post_id": r["post_id"],
-        "reviewer": _handle(r["raw_metadata"], r["reviewer_handle"]),
+        "reviewer": _handle(r["username"], r["reviewer_handle"]),
         "url": r["url"],
         "upload_date": r["upload_date"],
         "content_type": r["content_type"],
@@ -863,7 +872,7 @@ def cmd_export_verdicts(conn) -> None:
     you watch). Everything else needs a human watch.
     """
     rows = conn.execute(
-        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata, m.dishes
+        f"""SELECT p.id, p.url, p.reviewer_handle, {USERNAME} AS username, m.dishes
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
            JOIN mentions m ON m.extraction_id = e.id
@@ -875,7 +884,7 @@ def cmd_export_verdicts(conn) -> None:
         return
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
-        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        handle = _handle(r["username"], r["reviewer_handle"])
         n_dishes = len(json.loads(r["dishes"] or "[]"))
         out.writerow([r["id"], r["url"], handle, n_dishes])
     print(f"{len(rows)} rows for T1b_Verdicts (# is the post id; only # / Post URL / "
@@ -891,7 +900,7 @@ def cmd_export_lists(conn) -> None:
     own count of roundup mentions for that post) get filled.
     """
     rows = conn.execute(
-        """SELECT p.id, p.url, p.reviewer_handle, p.raw_metadata,
+        f"""SELECT p.id, p.url, p.reviewer_handle, {USERNAME} AS username,
                   COUNT(m.id) AS n_places
            FROM posts p
            JOIN extractions e ON e.post_id = p.id
@@ -905,7 +914,7 @@ def cmd_export_lists(conn) -> None:
         return
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     for r in rows:
-        handle = _handle(r["raw_metadata"], r["reviewer_handle"])
+        handle = _handle(r["username"], r["reviewer_handle"])
         out.writerow([r["id"], r["url"], handle, r["n_places"]])
     print(f"{len(rows)} rows for T1c_Lists (# is the post id; only # / Post URL / "
           f"Creator / Places extracted are filled — the rest needs a human watch)",
@@ -1626,6 +1635,60 @@ def cmd_shrink(conn, limit: int | None, dry_run: bool, everything: bool = False)
     if not limit:
         marker.touch()   # a complete sweep; a --limit run is not one
         os.utime(marker, (cutoff, cutoff))
+
+
+def cmd_slim_metadata(conn, dry_run: bool, batch: int, vacuum: bool) -> None:
+    """Shrink reels.db: drop the bulky parts of every stored raw_metadata and
+    fill the v15 columns from it (db.slim_posts). New reels are stored slim
+    already; this is the one-time catch-up for the rest, safe beside a live
+    `ingest run` and safe to interrupt and rerun.
+
+    The file itself only gets smaller with --vacuum. Without it the freed
+    pages are reused by new rows, and they are zeroed (secure_delete), so
+    the gzipped nightly snapshot shrinks anyway.
+    """
+    path = Path(conn.execute("PRAGMA database_list").fetchone()["file"])
+
+    def on_disk() -> int:
+        wal = path.with_name(path.name + "-wal")
+        return path.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
+
+    start, t = on_disk(), time.time()
+    s = db.slim_posts(conn, batch, dry_run, say=lambda m: print(m, flush=True))
+    print(f"{s['rows']} posts with metadata, {s['changed']} "
+          f"{'would be ' if dry_run else ''}rewritten in {time.time() - t:.0f}s: "
+          f"raw_metadata {s['before'] / 1e6:.0f} MB -> {s['after'] / 1e6:.0f} MB")
+    if s["unreadable"]:
+        print(f"{s['unreadable']} rows hold metadata that is not JSON -- left as they are")
+    if dry_run:
+        print("dry run — rerun without --dry-run to rewrite")
+        return
+    page = conn.execute("PRAGMA page_size").fetchone()[0]
+    free = conn.execute("PRAGMA freelist_count").fetchone()[0] * page
+    used = conn.execute("PRAGMA page_count").fetchone()[0] * page - free
+    if not vacuum:
+        print(f"{free / 1e6:.0f} MB of {path.name} is free pages now; new rows "
+              f"reuse them. --vacuum gives them back to the disk")
+        return
+    # VACUUM writes a fresh copy of the live data to a temp file, then all of
+    # it again through the WAL: about twice the data, free, until it is done.
+    spare = shutil.disk_usage(path.parent).free
+    if spare < 2 * used:
+        print(f"not vacuuming: needs ~{2 * used / 1e9:.1f} GB free, "
+              f"{spare / 1e9:.1f} GB is")
+        return
+    # Holds the write lock throughout: a writer that waits longer than its
+    # busy_timeout (30s) fails its write. Run it while `ingest run` sleeps.
+    t = time.time()
+    try:
+        conn.execute("VACUUM")
+    except sqlite3.OperationalError as e:
+        print(f"could not vacuum ({e}) -- the rewrite is done; rerun with --vacuum")
+        return
+    # the new copy sits in the WAL until a checkpoint moves it into the file
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    print(f"vacuumed in {time.time() - t:.0f}s: {path.name} "
+          f"{start / 1e9:.2f} GB -> {on_disk() / 1e9:.2f} GB")
 
 
 def cmd_export_places(conn) -> None:
@@ -2536,6 +2599,18 @@ def main() -> None:
                         "it must have their dish frames before the video goes; "
                         "a reel off the map can be framed from its archive later")
 
+    p = sub.add_parser("slim-metadata",
+                       help="drop the bulky parts of stored raw_metadata and "
+                            "fill the v15 columns from it; safe beside a live run")
+    p.add_argument("--dry-run", action="store_true",
+                   help="report how much would be freed without rewriting anything")
+    p.add_argument("--batch", type=int, default=200,
+                   help="rows per committed transaction (default 200)")
+    p.add_argument("--vacuum", action="store_true",
+                   help="then VACUUM, so the file itself shrinks. Needs about "
+                        "twice the remaining data free, and holds the database "
+                        "while it runs -- do it while `ingest run` sleeps")
+
     sub.add_parser("export",
                    help="TSV for the validation tracker's T1_Extraction tab "
                         "(use: ingest export | pbcopy, then paste into the sheet)")
@@ -2717,6 +2792,8 @@ def main() -> None:
             cmd_prune(conn, args.dry_run, args.videos, args.published, args.archive)
         elif args.cmd == "prune-urls":
             prune_urls(conn, args.file, args.keep, args.dry_run)
+        elif args.cmd == "slim-metadata":
+            cmd_slim_metadata(conn, args.dry_run, args.batch, args.vacuum)
         elif args.cmd == "export":
             cmd_export(conn)
         elif args.cmd == "export-verdicts":
