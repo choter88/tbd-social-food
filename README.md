@@ -542,20 +542,24 @@ contradicts it:
   not) in the one metro all its reels were in: each reel's tag; else the
   city its other mentions name (a New Yorker's San Francisco reel that names
   Celeste in passing is placed in San Francisco, or nowhere until one of its
-  places there is pinned); else its creator's home — the metro they were
-  discovered for (`creators.city`) or, before discovery recorded one, where
-  most of their resolved places are. A reel we can't place, or reels in two
-  metros, and it is not asked at all. Nor is a name the corpus has pinned
+  places there is pinned); else, for a reel dedicated to the place, its
+  creator's home — the metro they were discovered for (`creators.city`) or,
+  before discovery recorded one, where most of their resolved places are. A
+  round-up is not placed by the home: it is as often a city guide from a
+  trip that never names the city ("20 must-eat restaurants in Philly"). A
+  reel we can't place, or reels in two metros, and it is not asked at all. Nor is a name the corpus has pinned
   anywhere outside that metro (the key is the name alone, so that is a
   restaurant its reels could as well be), nor a chain's (a reel the
   extractor called `fast_food` or
   `grocery_find`), since the geocoder lists a chain's branches under labels
   of their own ("Checkers" for "Checkers & Rally's"). The geocoder is asked
-  for the name in that metro, ten candidates deep, and the answer is taken
-  only when it is the only business by that name within 60 km, and its name
-  is ours word for word: asked for "Aki Boulangerie" it offers "La
-  Boulangerie", and for "John Baker" a dentist. A chain's second branch
-  keeps the place `AMBIGUOUS`. With its own tag, that one business must be
+  for the businesses by that name nearest the metro's middle, ten deep — not
+  "name, town", which keeps to the one town: "Susie Cakes, Newport Beach"
+  lists one SusieCakes, "Susie Cakes" around Newport Beach three in Orange
+  County. The answer is taken only when it is the only business by that
+  name within 60 km, and its name is ours word for word: asked for "Aki
+  Boulangerie" it offers "La Boulangerie", and for "John Baker" a dentist. A
+  chain's second branch keeps the place `AMBIGUOUS`. With its own tag, that one business must be
   at the tagged spot, or there must be none and the tag is the pin.
   `--metro-limit` (300) caps how many are asked per run, most-reviewed
   first; the first run has about four thousand.

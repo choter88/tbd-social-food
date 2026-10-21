@@ -276,7 +276,7 @@ def build_queries(name: str, location_text: str | None, city: str | None,
 
 
 def arcgis(query: str, timeout: int = 25, country: str | None = None,
-           max_locations: int = 3) -> list[dict]:
+           max_locations: int = 3, near: tuple | None = None) -> list[dict]:
     params = {
         "SingleLine": query, "f": "json", "maxLocations": max_locations,
         # English labels where ArcGIS has them: "Shibuya, Tokyo", not 渋谷区.
@@ -286,6 +286,11 @@ def arcgis(query: str, timeout: int = 25, country: str | None = None,
     }
     if country:
         params["countryCode"] = country       # ISO 3166-1, limits the search to that country
+    if near:
+        # businesses only, nearest that point first: the branches around a
+        # metro, where "name, town" would keep to the one town
+        params["location"] = f"{near[1]},{near[0]}"
+        params["category"] = "POI"
     url = ARCGIS + "?" + urllib.parse.urlencode(params)
     with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=timeout) as r:
         return (json.load(r) or {}).get("candidates") or []
@@ -419,9 +424,8 @@ HOME_MIN, HOME_SHARE = 5, 0.5
 # restaurant, stands for a city, a food hall or a night market, not one place.
 SHARED_MIN = 3
 
-# A point is called by the city most of the corpus's pins this near are in,
-# and is in a city when one of that city's pins is within CITY_KM.
-TOWN_KM, CITY_KM = 10.0, 30.0
+# A point is in a city when one of the corpus's pins in that city is this near.
+CITY_KM = 30.0
 
 # Candidates asked for when the question is "is this the only one in the
 # metro". resolve()'s three would hide a chain's fourth branch.
@@ -631,10 +635,6 @@ class Pins:
                     if km(lat, lon, p[0], p[1]) <= within:
                         yield p
 
-    def town_at(self, lat, lon) -> str | None:
-        """The city most pins within TOWN_KM are in."""
-        return _most(p[2] for p in self.near(lat, lon, TOWN_KM))
-
     def in_town(self, city, lat, lon) -> bool:
         """Is a point within CITY_KM of a pin in a city by this name? A city's
         own pins outline it, so this is the anchor's question -- is that
@@ -671,7 +671,7 @@ class Corpus:
         self.said = said or {}
 
     def metro(self, m: dict, homes: bool = True) -> dict | None:
-        """Where one reel was, {lat, lon, city, via}: its tag, which says where
+        """Where one reel was, {lat, lon, via}: its tag, which says where
         the creator stood; else the city its other mentions name; else the
         creator's home. A state or a country is no metro, nor a tag that
         stands for many places but names no town (a creator's own page, a
@@ -683,20 +683,24 @@ class Corpus:
         look for Celeste in New York. So it is placed at its own pin for
         that city, and not at all if it names two cities or none of its
         places there is pinned yet.
+
+        And the home places only a reel dedicated to the place. A round-up
+        is as often a city guide from a trip that never says the city ("20
+        must-eat restaurants in Philly" named Laser Wolf, and the New
+        Yorker's home found the Brooklyn one).
         """
         tag = m.get("tag")
         if tag:
             kind = tag_kind(tag["name"], self.towns)
             if kind == "town" or (kind == "poi" and tag["pk"] not in self.shared):
-                city = tag["name"] if kind == "town" else self.pins.town_at(tag["lat"], tag["lon"])
-                return {"lat": tag["lat"], "lon": tag["lon"], "city": city, "via": "tag"}
+                return {"lat": tag["lat"], "lon": tag["lon"], "via": "tag"}
         said = self.said.get(m.get("post"))
         if said:
             pins = [pin for _, pin in said if pin]
             if len({normalize(c) for c, _ in said}) > 1 or not pins:
                 return None
-            return {"lat": pins[0][0], "lon": pins[0][1], "city": said[0][0], "via": "reel"}
-        h = self.homes.get(m.get("handle")) if homes else None
+            return {"lat": pins[0][0], "lon": pins[0][1], "via": "reel"}
+        h = self.homes.get(m.get("handle")) if homes and m.get("type") == "dedicated" else None
         return dict(h, via="home") if h else None
 
     def tagged_spot(self, name: str, mentions: list[dict]) -> tuple[dict, set] | None:
@@ -751,21 +755,25 @@ class Corpus:
 
     def metro_pin(self, name: str, native: str | None, mentions: list[dict],
                   sleep: float = 1.1) -> dict | None:
-        """For a place with no city: ask the geocoder in the one metro its
-        reels were in, and take an answer only when it is the only business
-        by that name there. None when there is no one metro to ask in.
+        """For a place with no city: ask the geocoder for the name around the
+        one metro its reels were in, and take an answer only when it is the
+        only business by that name there. None when there is no one metro to
+        ask in.
 
         Every reel of the place has to be placed -- by its tag of the place
         itself (tagged_spot), its other tag, the city it names, or its
-        creator's home (metro) -- within RADIUS_KM of the others: "Taco Bell" posted from three cities
-        is three restaurants under one name, and so is a name posted by
-        someone whose home we don't know. Then the geocoder is asked for the
-        name in that metro's town, METRO_MAX candidates deep. Two businesses
-        by the name within RADIUS_KM -- or a pin by it in the corpus
-        anywhere else -- are branches we can't tell apart, so the place stays AMBIGUOUS, now
-        with the query that showed it; so does a chain's reel (CHAIN_TYPES),
-        unasked. The one business is taken only if its name is ours exactly
-        (same_name's `exact`). With a tagged spot, the one business
+        creator's home (metro) -- within RADIUS_KM of the others: "Taco Bell"
+        posted from three cities is three restaurants under one name, and so
+        is a name posted by someone whose home we don't know. Not asked
+        either: a chain's reel (CHAIN_TYPES), or a name the corpus has pinned
+        outside the metro. Then the geocoder is asked for the businesses by
+        that name nearest the metro's middle, METRO_MAX deep. Asked for
+        "Susie Cakes, Newport Beach" it lists one, the one in that town;
+        asked for "Susie Cakes" around Newport Beach, ten, three of them in
+        Orange County. Two by the name within RADIUS_KM are branches we
+        can't tell apart, so the place stays AMBIGUOUS, now with the query
+        that showed it. The one business is taken only if its name is ours
+        exactly (same_name's `exact`). With a tagged spot, the one business
         must be at that spot (or there must be none, the tag being the only
         branch anyone knows of), and the geocoder's record is taken over the
         tag's when it clears evaluate(): it has a street address.
@@ -776,27 +784,23 @@ class Corpus:
         spot, posts = hit if hit else (None, set())
         metros = [self.metro(m) for m in mentions if m["post"] not in posts]
         if spot:
-            mid = {"lat": spot["lat"], "lon": spot["lon"], "via": "tag",
-                   "city": self.pins.town_at(spot["lat"], spot["lon"])}
-            metros.insert(0, mid)
+            metros.insert(0, {"lat": spot["lat"], "lon": spot["lon"], "via": "tag"})
         if not metros or any(x is None for x in metros):
             return None
         mid = metros[0]
         if any(km(mid["lat"], mid["lon"], x["lat"], x["lon"]) > RADIUS_KM for x in metros):
             return None
-        town = next((x["city"] for x in metros if x["via"] == "tag" and x["city"]), None) \
-            or next((x["city"] for x in metros if x["city"]), None)
         # The key is the name alone, so a pin by this name anywhere is
         # another branch, or another restaurant, that its reels could be.
         known = self.pins.spots(name)
-        if not town or len(known) > 1 or any(
+        if len(known) > 1 or any(
                 km(mid["lat"], mid["lon"], *k) > RADIUS_KM
                 or (spot and km(spot["lat"], spot["lon"], *k) > SAME_SPOT_KM) for k in known):
             return None
-        query = f"{name}, {town}"
+        query = f"{name} @ {mid['lat']:.4f},{mid['lon']:.4f}"
         time.sleep(sleep)
         try:
-            candidates = arcgis(query, max_locations=METRO_MAX)
+            candidates = arcgis(name, max_locations=METRO_MAX, near=(mid["lat"], mid["lon"]))
         except Exception:
             return None                  # asked nothing: the next run asks again
         spots, best = [], None
@@ -820,12 +824,14 @@ class Corpus:
         if spot and spots and km(spot["lat"], spot["lon"], *spots[0]) > SAME_SPOT_KM:
             return unsure                # the geocoder's one is another branch than the tag's
         if best:
-            best.update(query=query, source="arcgis")
+            # no city: resolve() never pins without one, so a pin with none
+            # is this pass's own, which is how holds() is asked of it later
+            best.update(query=query, source="arcgis", city=None)
             if best.get("display_name") and not re.search(r"[A-Za-z]", best["display_name"]):
                 best["display_name"] = None
             got = best
         elif spot:
-            got = _from_tag(spot, mid["city"])
+            got = _from_tag(spot, None)
         else:
             return unsure
         # as holds() will ask of it on every later run
@@ -838,7 +844,7 @@ class Corpus:
         same name resolved later elsewhere is one its reels could as well
         be; once either happens, or a reel joins that we can't place, the
         pin no longer speaks for all of them. Asked of every such pin on
-        every run.
+        every run: every pin with no city, since resolve() never makes one.
         """
         if any(km(pin["lat"], pin["lon"], *s) > SAME_SPOT_KM for s in self.pins.spots(name)):
             return False
