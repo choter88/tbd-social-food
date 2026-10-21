@@ -10,6 +10,7 @@ import random
 import re
 import tempfile
 import base64
+import bisect
 import sqlite3
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -1244,6 +1245,82 @@ def build_plan(conn, handles: list[str], limit: int | None,
     return plan, fresh
 
 
+# How often `ingest run` revisits a creator: once about one new reel is
+# expected (posting rate x days since the last visit), but never twice in a
+# day and never less than every two weeks -- a dormant creator can start
+# again. Re-scrolling the whole roster daily meant 58% of profile visits
+# found nothing new (measured 2026-10-15), all on the logged-in account,
+# the one identity we cannot replace. The rate is read over the last
+# REVISIT_WINDOW_DAYS. REVISIT_MAX_DAYS=1 brings back the daily re-scroll.
+REVISIT_MIN_DAYS, REVISIT_MAX_DAYS, REVISIT_WINDOW_DAYS = 1, 14, 60
+
+
+def revisit_bounds() -> tuple[float, float, float]:
+    """(min days, max days, rate window), read when called: .env is loaded
+    in main(), after this module is imported."""
+    env = lambda k, d: float(os.environ.get(k, d))
+    return (env("REVISIT_MIN_DAYS", REVISIT_MIN_DAYS),
+            env("REVISIT_MAX_DAYS", REVISIT_MAX_DAYS),
+            env("REVISIT_WINDOW_DAYS", REVISIT_WINDOW_DAYS))
+
+
+def posting_rate(dates: list[str], until: date, window: float) -> float:
+    """Reels a day over the `window` days up to `until`, the last visit --
+    all we know of, so a creator not seen for ten days is not diluted by
+    ten unseen ones. `dates` are YYYY-MM-DD, oldest first.
+
+    A creator first harvested inside the window is covered only as far back
+    as that pass reached (FIRST_RUN_LIMIT reels), so the span starts at
+    their oldest reel instead: otherwise 50 reels in 25 days reads as 50/60.
+    """
+    start = until - timedelta(days=window)
+    if dates and dates[0] > start.isoformat():
+        start = date.fromisoformat(dates[0])
+    n = len(dates) - bisect.bisect_left(dates, start.isoformat())
+    return n / max((until - start).days, 1)
+
+
+def revisit_why(rate: float, elapsed: int, lo: float, hi: float) -> str | None:
+    """Why a creator seen `elapsed` days ago is due again, or None if not."""
+    if elapsed >= hi:
+        return "ceiling"
+    if elapsed >= lo and rate * elapsed >= 1:
+        return "expected"
+    return None
+
+
+def due_creators(conn, handles: list[str], today: date | None = None) -> dict[str, str]:
+    """The handles worth visiting on `today` (default: today), in roster
+    order, each mapped to why: "new" (never harvested), "expected" (about
+    one new reel by now) or "ceiling" (REVISIT_MAX_DAYS since the last
+    visit). Days are counted in calendar days, local time: the plan is drawn
+    once each morning, so yesterday afternoon's visit is one day ago."""
+    today = today or date.today()
+    lo, hi, window = revisit_bounds()
+    uploads = db.upload_dates(conn)
+    due = {}
+    for h in handles:
+        row = db.creator_state(conn, h)
+        # a row with no last_run_at is a kept candidate never scrolled
+        if row is None or not row["last_run_at"]:
+            due[h] = "new"
+            continue
+        last = datetime.fromisoformat(row["last_run_at"]).astimezone().date()
+        why = revisit_why(posting_rate(uploads.get(h, []), last, window),
+                          (today - last).days, lo, hi)
+        if why:
+            due[h] = why
+    return due
+
+
+def daily_plan(conn, handles: list[str], today: date | None = None) -> list[tuple]:
+    """One day's (handle, limit) plan for `ingest run`: the due creators
+    only, shuffled."""
+    plan, _ = build_plan(conn, list(due_creators(conn, handles, today)), None)
+    random.shuffle(plan)
+    return plan
+
+
 def read_handles(handles: list[str], from_file: str | None) -> list[str]:
     if from_file:
         lines = Path(from_file).read_text().splitlines()
@@ -1417,12 +1494,8 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str
         print(f"no creators in {from_file}", file=sys.stderr)
         return
 
-    def fresh_plan() -> list[tuple]:
-        plan, _ = build_plan(conn, handles, None)
-        random.shuffle(plan)
-        return plan
-
-    plan = fresh_plan()
+    # only the creators likely to have posted since we last looked
+    plan = daily_plan(conn, handles)
     known = known_for_catchup(conn, path)
     # The reels whose embed pages the bouts check, refreshed each morning.
     pub = load_published(published) if published else frozenset()
@@ -1432,8 +1505,9 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str
     pool = pending_urls(conn, path)
     random.shuffle(pool)
     retries = {u for u in pool if db.fetch_failed_before(conn, fetch.parse_shortcode(u) or u)}
-    print(f"{len(plan)} creators to visit, {len(pool)} urls already waiting "
-          f"({len(retries)} of them retries)", file=sys.stderr)
+    print(f"{len(plan)} creators to visit ({len(handles) - len(plan)} not due), "
+          f"{len(pool)} urls already waiting ({len(retries)} of them retries)",
+          file=sys.stderr)
 
     urls_file = Path(path)
     bout = fetched_total = 0
@@ -1457,9 +1531,10 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None, published: str
         session_start, session_len = time.monotonic(), new_session()
         # A run can span days; without this the roster is visited once and
         # every later day only drains the pool.
-        plan, known = fresh_plan(), known_for_catchup(conn, path)
+        plan, known = daily_plan(conn, handles), known_for_catchup(conn, path)
         pub = load_published(published) if published else frozenset()
-        print(f"--- new day: {len(plan)} creators to visit ---", file=sys.stderr)
+        print(f"--- new day: {len(plan)} creators to visit "
+              f"({len(handles) - len(plan)} not due) ---", file=sys.stderr)
 
     print(f"first break after ~{session_len / 3600:.1f}h", file=sys.stderr)
     try:
@@ -2454,6 +2529,21 @@ def cmd_status(conn) -> None:
               f"-> about {hrs / 24:.1f} days ({hrs:.0f}h) at this pace")
     elif pending:
         print(f"pending: {pending} urls, nothing fetched in the last 6h -- no pace to estimate from")
+
+    # What the next `ingest run` plan visits, against the old rule of
+    # re-scrolling the whole roster daily. The plan is drawn at wake-up, so
+    # once today's is drawn this shows tomorrow's -- exact in the evening,
+    # an overcount during the day while today's visits are still going.
+    if Path("creators.txt").exists():
+        handles = read_handles([], "creators.txt")
+        now = datetime.now()
+        on = now.date() + timedelta(days=now.hour + now.minute / 60 >= pace.WAKE_RANGE[1])
+        due = due_creators(conn, handles, on)
+        why = collections.Counter(due.values())
+        print(f"revisits on {on}: {len(due)} of {len(handles)} creators due "
+              f"(old rule: all {len(handles)}) -- {why['expected']} expecting a "
+              f"new reel, {why['ceiling']} at the {revisit_bounds()[1]:g}-day "
+              f"ceiling, {why['new']} never harvested")
 
     # Geocoding and contacts are pipeline stages now, so status should say
     # how far along they are -- "what is ready to publish" is mostly this.

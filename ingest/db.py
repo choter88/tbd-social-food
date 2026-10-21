@@ -291,6 +291,19 @@ def creator_state(conn: sqlite3.Connection, handle: str) -> sqlite3.Row | None:
         "SELECT * FROM creators WHERE handle = ?", (handle,)).fetchone()
 
 
+def upload_dates(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """Every ingested reel's upload date (YYYY-MM-DD), per creator, oldest
+    first -- what a creator's posting rate is read from. One scan rather
+    than one query per handle: posts has no index on reviewer_handle."""
+    out: dict[str, list[str]] = {}
+    for handle, d in conn.execute(
+            "SELECT reviewer_handle, upload_date FROM posts "
+            "WHERE upload_date IS NOT NULL AND reviewer_handle IS NOT NULL "
+            "ORDER BY upload_date"):
+        out.setdefault(handle, []).append(d)
+    return out
+
+
 def record_creator_run(conn: sqlite3.Connection, handle: str, latest_shortcode,
                        found: int, at: str) -> None:
     """Save the watermark and counts for a collection run."""
