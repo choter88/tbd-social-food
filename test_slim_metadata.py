@@ -34,7 +34,7 @@ def timeline(code: str) -> dict:
         for i in range(20)]}
 
 
-def reel(code: str = "DdRdwzPuqlV", location: bool = True, **user) -> dict:
+def reel(code: str = "DdRdwzPuqlV", location: bool = True, pk=212983635, **user) -> dict:
     """A reel page's metadata, bulky parts and all."""
     post = json.loads(json.dumps(POST))
     post["code"] = code
@@ -45,7 +45,7 @@ def reel(code: str = "DdRdwzPuqlV", location: bool = True, **user) -> dict:
     post["display_uri"] = "https://cdn.example/d?oe=1"
     post["usertags"] = {"in": [{"user": {"username": "theredbird_ca"}}]}
     post["coauthor_producers"] = [{"username": "a_friend"}]
-    post["location"] = ({"pk": 212983635, "name": "The Redbird", "lat": 34.05,
+    post["location"] = ({"pk": pk, "name": "The Redbird", "lat": 34.05,
                          "lng": -118.24} if location else None)
     return reelpage.to_meta(post, 35.7)
 
@@ -115,7 +115,9 @@ def test_meta_fields_promote_handle_name_and_location() -> None:
     assert set(f) == set(COLUMNS) | {"raw_metadata"} and set(f) <= set(db.POST_COLUMNS)
     assert (f["username"], f["full_name"]) == ("laoc.eats", "Los Angeles & Orange County Eats")
     assert (f["location_pk"], f["location_name"], f["location_lat"], f["location_lng"]) == (
-        212983635, "The Redbird", 34.05, -118.24)
+        "212983635", "The Redbird", 34.05, -118.24)
+    # the newer ones come as strings, and pass what a JavaScript number holds
+    assert db.meta_fields(reel(pk="122097386270017030"))["location_pk"] == "122097386270017030"
     assert json.loads(f["raw_metadata"]) == db.slim_meta(m)
     assert db.meta_fields(reel(location=False))["location_pk"] is None
     f = db.meta_fields(ytdlp(channel=None))            # no location tag before the reel page
@@ -174,7 +176,8 @@ def test_a_fetched_reel_is_stored_slim() -> None:
 
 
 def test_slim_posts_backfills_and_resumes() -> None:
-    metas = [reel("A1"), reel("A2", location=False), ytdlp("Y1"), ytdlp("Y2", channel=None)]
+    metas = [reel("A1"), reel("A2", location=False), reel("A3", pk="122097386270017030"),
+             ytdlp("Y1"), ytdlp("Y2", channel=None)]
     with temp_db() as (conn, _):
         for m in metas:
             old_row(conn, m)
@@ -185,13 +188,13 @@ def test_slim_posts_backfills_and_resumes() -> None:
         before = rows(conn)
 
         s = db.slim_posts(conn, batch=2, dry_run=True)
-        assert (s["rows"], s["changed"], s["unreadable"]) == (5, 4, 1), s
+        assert (s["rows"], s["changed"], s["unreadable"]) == (6, 5, 1), s
         assert s["after"] * 10 < s["before"], s
         assert rows(conn) == before                    # a dry run writes nothing
 
         said = []
         s = db.slim_posts(conn, batch=2, say=said.append)
-        assert (s["rows"], s["changed"], s["unreadable"]) == (5, 4, 1), s
+        assert (s["rows"], s["changed"], s["unreadable"]) == (6, 5, 1), s
         got = {r["shortcode"]: r for r in rows(conn)}
         for m in metas:
             want = db.meta_fields(m)

@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS posts (
     -- The post's location tag (ig.location): a place, or often just a city.
     -- NULL when untagged, and on reels fetched through yt-dlp, which never
     -- recorded one. lat/lng can be NULL on a tag that has a name.
-    location_pk       INTEGER,
+    location_pk       TEXT,     -- Instagram's id for the place, as text
     location_name     TEXT,
     location_lat      REAL,
     location_lng      REAL

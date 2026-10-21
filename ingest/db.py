@@ -10,7 +10,7 @@ SCHEMA = Path(__file__).with_name("schema.sql")
 # v16: the raw_metadata fields something reads, as posts columns (see
 # meta_fields), with their declared types for the migration.
 META_COLUMNS = (
-    ("username", "TEXT"), ("full_name", "TEXT"), ("location_pk", "INTEGER"),
+    ("username", "TEXT"), ("full_name", "TEXT"), ("location_pk", "TEXT"),
     ("location_name", "TEXT"), ("location_lat", "REAL"), ("location_lng", "REAL"),
 )
 
@@ -211,12 +211,15 @@ def meta_fields(meta: dict) -> dict:
     slim_posts write through this, so a backfilled row reads like a new one."""
     ig = meta.get("ig") if isinstance(meta.get("ig"), dict) else {}
     loc = ig.get("location") if isinstance(ig.get("location"), dict) else {}
+    pk = loc.get("pk")
     return {
         # yt-dlp's names, which reelpage.to_meta kept: 'channel' is the
         # @username, 'uploader' the display name
         "username": meta.get("channel"),
         "full_name": meta.get("uploader"),
-        "location_pk": loc.get("pk"),
+        # Text, as Instagram sends the newer ones: 18 digits is past what a
+        # JavaScript number holds exactly (122097386270017030)
+        "location_pk": None if pk is None else str(pk),
         "location_name": loc.get("name"),
         "location_lat": loc.get("lat"),
         "location_lng": loc.get("lng"),
@@ -239,6 +242,8 @@ def slim_posts(conn: sqlite3.Connection, batch: int = 200, dry_run: bool = False
     Returns {rows, changed, unreadable, before, after}: before/after are the
     bytes of raw_metadata across the rows read.
     """
+    if batch < 1:
+        raise ValueError(f"batch must be at least 1, not {batch}")
     stats = {"rows": 0, "changed": 0, "unreadable": 0, "before": 0, "after": 0}
     cols = [c for c, _ in META_COLUMNS] + ["raw_metadata"]
     sets = ", ".join(f"{c} = :{c}" for c in cols)
@@ -285,7 +290,7 @@ def slim_posts(conn: sqlite3.Connection, batch: int = 200, dry_run: bool = False
                 say(f"  {stats['rows']} rows read, {stats['changed']} "
                     f"{'to rewrite' if dry_run else 'rewritten'}")
     finally:
-        conn.execute(f"PRAGMA secure_delete = {secure}")
+        conn.execute(f"PRAGMA secure_delete = {('OFF', 'ON', 'FAST')[secure]}")
 
 
 # Some reels never come back: deleted, restricted, or served without any
