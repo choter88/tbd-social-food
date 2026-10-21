@@ -50,8 +50,15 @@ def _add_column(conn: sqlite3.Connection, table: str, col: str, decl: str) -> No
 
 
 def connect() -> sqlite3.Connection:
+    from .geocode import place_key
+
     conn = sqlite3.connect(os.environ.get("REELS_DB", "reels.db"))
     conn.row_factory = sqlite3.Row
+    # places are keyed by geocode.place_key, which strips accents and
+    # punctuation; SQL that rebuilt it with lower(trim()) missed one pinned
+    # mention in five ("Moo's Café" is stored as "moo s cafe"). Join with
+    # place_key(m.restaurant_name, m.city) instead.
+    conn.create_function("place_key", 2, place_key, deterministic=True)
     conn.execute("PRAGMA foreign_keys = ON")
     # A run writes for hours while you query the same file to watch it. On
     # SQLite's defaults that is a race: readers block the writer and the

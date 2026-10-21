@@ -1,4 +1,7 @@
 -- latest extraction per post only, so re-extracted reels are not double counted
+-- pk only approximates geocode.place_key (which also strips accents and
+-- punctuation; the sqlite3 shell cannot call it), so the "on the map" line
+-- undercounts: about one pinned mention in five has a key this misses.
 WITH cur AS (
   SELECT m.id mention_id, m.recommendation,
          lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,''))) pk
