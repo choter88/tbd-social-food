@@ -759,7 +759,13 @@ pushes it to GitHub's `main`:
    logo palette refreshed (`build_all.py --palette`).
 4. Opens `site/demo.html#selftest` in headless Chromium, served over HTTP
    as Replit serves it (`ingest site-selftest`); nothing goes further unless
-   it passes.
+   its must-pass checks pass -- the data loaded whole (place count,
+   coordinates, credits, Instagram links), the map library, a row and a pane
+   drawn from real places, and held takes kept out of the public index.
+   Any other failing check is a site-code edge case, not a reason to hold
+   the data: the build publishes and `scheduled.log` names it on the
+   `site: ... WARNING` line. Fix those in the site repo, whose own
+   `scripts/selftest.py` still fails on every check before a merge.
 5. Uploads the dish photos the build points at that are new
    (`site-photos.sh up`), so no published row the load writes points at a
    photo that is not in the bucket yet. Not tied to `RUN_FRAMES` (the paid

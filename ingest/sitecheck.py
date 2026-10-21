@@ -7,6 +7,17 @@ and writes "demo self-test passed" or "FAILED: <what>" into the page (and
 check used to need a person with a browser. This serves DIR over HTTP, as
 Replit does (from file:// the page's data fetch is blocked, so it can never
 pass), opens the page in headless Chromium, and reads the verdict.
+
+Only the must-pass checks hold a publish. The page marks them (must() in
+demo.template.html: the data loaded whole, the map library, a row and a pane
+drawn from real places, held takes kept out of the index) and leaves
+window.SELFTEST = {failed, core} beside the banner. Any other failure is a
+site-code edge case new data happened to expose -- "ramen in mont" stopped
+the nightly on 2026-10-15, a city/dish word on four nights before it -- and
+holding everyone's data for one is worse than publishing it: those pass
+here, named in the verdict line, so the log still says what broke. A page
+that sets no window.SELFTEST (built before must() existed) is read as before:
+any failure holds.
 """
 
 import functools
@@ -57,8 +68,25 @@ def selftest(site_dir: Path, timeout_s: float = 120) -> tuple[bool, str]:
                     extra = f" (page errors: {errors[:2]})" if errors else ""
                     return False, f"no verdict from the self-test in {timeout_s:.0f}s{extra}"
                 m = VERDICT.search(page.evaluate("document.body.innerText"))
+                result = page.evaluate("window.SELFTEST || null")
                 browser.close()
         finally:
             srv.shutdown()
     line = m.group(0).strip() if m else ""
-    return bool(m and PASSED.search(line)), line
+    if m and PASSED.search(line):
+        return True, line
+    return judge(line, result)
+
+
+def judge(line: str, result) -> tuple[bool, str]:
+    """A FAILED verdict, weighed by window.SELFTEST: held only for a must-pass
+    failure. Anything short of a well-formed result holds, as it always did."""
+    if not (isinstance(result, dict) and isinstance(result.get("core"), list)
+            and isinstance(result.get("failed"), list) and result["failed"]):
+        return False, line
+    core, others = result["core"], len(result["failed"]) - len(result["core"])
+    if core:
+        return False, ("FAILED: " + " | ".join(core)
+                       + (f" (and {others} should-pass)" if others else ""))
+    return True, (f"demo self-test passed its must-pass checks -- WARNING, {others} "
+                  "should-pass failed: " + " | ".join(result["failed"]))

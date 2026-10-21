@@ -9,8 +9,9 @@
 # a person's working copy can be swept into a data commit and pushed. Your
 # own checkout gets the result by `git pull`.
 #
-# Nothing is pushed unless the demo's own #selftest passes (see
-# ingest/sitecheck.py). Any failure leaves GitHub as it was and says why.
+# Nothing is pushed unless the demo's own #selftest passes its must-pass
+# checks (see ingest/sitecheck.py); the rest are logged as a WARNING and
+# published. Any failure leaves GitHub as it was and says why.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 1
 
