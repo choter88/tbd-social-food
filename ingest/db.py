@@ -67,9 +67,9 @@ def connect() -> sqlite3.Connection:
     if 0 < version < 14:
         # v14 is the language layer: one column on posts, four on mentions,
         # two on items. Added first, for every older file -- each branch
-        # below ends by stamping 14, and CREATE TABLE IF NOT EXISTS never
-        # adds a column to a table that already exists. Idempotent, so a run
-        # killed halfway starts again cleanly.
+        # below ends by stamping the current version, and CREATE TABLE IF
+        # NOT EXISTS never adds a column to a table that already exists.
+        # Idempotent, so a run killed halfway starts again cleanly.
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table'")}
         for table, col in LANGUAGE_COLUMNS:
@@ -119,6 +119,9 @@ def connect() -> sqlite3.Connection:
         _add_column(conn, "creators", "avatar_path", "TEXT")
     elif version == 13:
         # v14, the language layer: its columns are added above.
+        conn.executescript(SCHEMA.read_text())
+    elif version == 14:
+        # v15 adds the embeds table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
