@@ -231,8 +231,17 @@ durable still commits as it goes -- URLs appended and the watermark recorded
 per creator, posts per reel -- so a killed run loses only the bout in
 flight. `collect` and `batch` remain available and unchanged for one-offs.
 
-The creator plan is rebuilt every morning, so a run that spans days
-revisits the whole roster daily rather than draining the pool after day one.
+The creator plan is rebuilt every morning, so a run that spans days keeps
+revisiting the roster rather than draining the pool after day one. It holds
+only the creators likely to have posted since the last visit: one new reel
+expected (their reels a day over the last 60 days, times the days since we
+looked), but never twice in a day and never more than 14 days apart.
+Never-harvested creators are always in it. Re-scrolling everyone daily meant
+58% of profile visits found nothing (2026-10-15), all on the logged-in
+account; this cuts the plan from 351 creators to about 100. `ingest status`
+prints how many the next plan holds. `REVISIT_MIN_DAYS`/`REVISIT_MAX_DAYS` and
+`REVISIT_WINDOW_DAYS` in `.env` tune it; `REVISIT_MAX_DAYS=1` is the old
+daily re-scroll.
 
 Bouts on their own still describe someone who never puts the phone down, so
 every 3.5-5h the run stops for 45-75 minutes, and it keeps a person's hours:
