@@ -338,6 +338,8 @@ def test_a_place_with_a_city_never_asks(asked) -> None:
     "Starbucks": [poi("Starbucks", near(LA, i)) for i in range(10)],
     "Gjelina": [poi("Gjusta", near(LA, -20))],
     "Aki Boulangerie": [poi("La Boulangerie", near(LA, 3))],
+    "He Cha Lou": [poi("Hechalou", near(LA, 2)), poi("Hechalou Xindian", near(LA, 0, 10))],
+    "Melina": [poi("Melina", near(LA, 0, 55), city="Tepeji")],
 })
 def test_no_city_asks_in_the_creators_metro(asked) -> None:
     c = corpus()
@@ -353,6 +355,12 @@ def test_no_city_asks_in_the_creators_metro(asked) -> None:
     assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, "Gjusta is not Gjelina"
     got = c.rescue(unpinned("Aki Boulangerie"), [reel("Aki Boulangerie", "p1", "la_eater")], sleep=0)
     assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, "nor La Boulangerie Aki Boulangerie"
+    got = c.rescue(unpinned("He Cha Lou"), [reel("He Cha Lou", "p1", "la_eater")], sleep=0)
+    assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, "Hechalou Xindian is a second branch"
+    assert geocode._branch_of("He Cha Lou", "Hechalou Xindian") and not geocode.same_name("Sushi Gen", "Sushi Genesis")
+    # one, by our name, but 55 km out: a home is a point, and the evidence thins
+    got = c.rescue(unpinned("Melina"), [reel("Melina", "p1", "la_eater")], sleep=0)
+    assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, got
     # a chain's reel is not asked about at all: the geocoder lists its branches under other labels
     n = len(asked.asked)
     assert c.rescue(unpinned("Bestia"), [dict(reel("Bestia", "p1", "la_eater"), content="fast_food")], sleep=0) is None

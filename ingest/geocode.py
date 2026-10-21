@@ -487,6 +487,16 @@ def same_name(ours: str, theirs: str, native: str | None = None, exact: bool = F
     return bool(mine and other and (mine <= other or other <= mine))
 
 
+def _branch_of(ours: str, theirs: str, native: str | None = None) -> bool:
+    """Could a geocoder's business be a branch of ours? same_name, or their
+    name is ours run together and then some: "Hechalou Xindian" is a branch
+    of "He Cha Lou". Looser than same_name on purpose, and only ever used to
+    count branches -- a second one keeps a place unpinned -- never to take
+    one: by this test "Sushi Genesis" would be "Sushi Gen"."""
+    a, b = normalize(ours).replace(" ", ""), normalize(theirs).replace(" ", "")
+    return same_name(ours, theirs, native) or (len(a) >= 5 and b.startswith(a))
+
+
 def ig_tag(location) -> dict | None:
     """A reel's Instagram location tag ($.ig.location in posts.raw_metadata)
     as {pk, name, lat, lon}, or None when it has no point to offer."""
@@ -770,10 +780,10 @@ class Corpus:
         that name nearest the metro's middle, METRO_MAX deep. Asked for
         "Susie Cakes, Newport Beach" it lists one, the one in that town;
         asked for "Susie Cakes" around Newport Beach, ten, three of them in
-        Orange County. Two by the name within RADIUS_KM are branches we
-        can't tell apart, so the place stays AMBIGUOUS, now with the query
-        that showed it. The one business is taken only if its name is ours
-        exactly (same_name's `exact`). With a tagged spot, the one business
+        Orange County. Two by the name within RADIUS_KM (_branch_of) are
+        branches we can't tell apart, so the place stays AMBIGUOUS, now with
+        the query that showed it. The one business is taken only if its name
+        is ours exactly (same_name's `exact`) and it is within CITY_KM. With a tagged spot, the one business
         must be at that spot (or there must be none, the tag being the only
         branch anyone knows of), and the geocoder's record is taken over the
         tag's when it clears evaluate(): it has a street address.
@@ -808,7 +818,7 @@ class Corpus:
             attrs = cand.get("attributes") or {}
             if attrs.get("Addr_type") != "POI":
                 continue
-            if not same_name(name, (attrs.get("Match_addr") or "").split(",")[0], native):
+            if not _branch_of(name, (attrs.get("Match_addr") or "").split(",")[0], native):
                 continue
             loc = cand.get("location") or {}
             lat, lon = float(loc.get("y", 0)), float(loc.get("x", 0))
@@ -833,6 +843,15 @@ class Corpus:
         elif spot:
             got = _from_tag(spot, None)
         else:
+            return unsure
+        # Branches are counted out to RADIUS_KM, but the one taken has to be
+        # within CITY_KM of where the reels were: a home or a town's tag is a
+        # point, and the evidence thins with distance. Measured: of the pins
+        # this took past 30 km, three of four were another restaurant or a
+        # branch the geocoder didn't list (a "Melina" in Hidalgo for Mexico
+        # City's Melina Bistrot; Yama's in Westminster, where the reel's
+        # fries are Huntington Beach's).
+        if km(mid["lat"], mid["lon"], got["lat"], got["lon"]) > CITY_KM:
             return unsure
         # as holds() will ask of it on every later run
         return got if self.holds(name, got, mentions) else unsure

@@ -557,9 +557,12 @@ contradicts it:
   "name, town", which keeps to the one town: "Susie Cakes, Newport Beach"
   lists one SusieCakes, "Susie Cakes" around Newport Beach three in Orange
   County. The answer is taken only when it is the only business by that
-  name within 60 km, and its name is ours word for word: asked for "Aki
-  Boulangerie" it offers "La Boulangerie", and for "John Baker" a dentist. A
-  chain's second branch keeps the place `AMBIGUOUS`. With its own tag, that one business must be
+  name within 60 km, it lies within 30 km of where the reels were (of the
+  pins taken further out, three in four were wrong), and its name is ours
+  word for word: asked for "Aki Boulangerie" it offers "La Boulangerie", and
+  for "John Baker" a dentist. A chain's second branch keeps the place
+  `AMBIGUOUS`, and for counting branches a name run together counts too
+  ("Hechalou Xindian" is a He Cha Lou). With its own tag, that one business must be
   at the tagged spot, or there must be none and the tag is the pin.
   `--metro-limit` (300) caps how many are asked per run, most-reviewed
   first; the first run has about four thousand.
