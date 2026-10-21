@@ -656,8 +656,7 @@ def cmd_export_roster(conn, roster_file: str | None, min_places: int) -> None:
              JOIN extractions e ON e.post_id = p.id
                   AND e.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
              JOIN mentions m ON m.extraction_id = e.id
-             JOIN places pl ON pl.place_key =
-                  lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+             JOIN places pl ON pl.place_key = place_key(m.restaurant_name, m.city)
             WHERE pl.lat IS NOT NULL""").fetchall()
     for r in rows:
         h = _handle(r["raw_metadata"], r["reviewer_handle"]).lstrip("@")
@@ -1695,8 +1694,7 @@ def cmd_export_places(conn) -> None:
 MAPPED = """AND EXISTS (
         SELECT 1 FROM mentions m
           JOIN extractions e2 ON e2.id = m.extraction_id
-          JOIN places pl ON pl.place_key =
-               lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+          JOIN places pl ON pl.place_key = place_key(m.restaurant_name, m.city)
          WHERE e2.post_id = p.id
            AND e2.id = (SELECT MAX(id) FROM extractions WHERE post_id = p.id)
            AND pl.lat IS NOT NULL)"""
@@ -2490,8 +2488,7 @@ def cmd_status(conn) -> None:
     mapped = conn.execute(
         """SELECT COUNT(*) FROM mentions m
              JOIN extractions e ON e.id = m.extraction_id
-             JOIN places p ON p.place_key =
-                  lower(trim(m.restaurant_name)) || '|' || lower(trim(COALESCE(m.city,'')))
+             JOIN places p ON p.place_key = place_key(m.restaurant_name, m.city)
             WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)
               AND p.lat IS NOT NULL""").fetchone()[0]
     total_m = conn.execute(
