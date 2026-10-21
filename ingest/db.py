@@ -7,12 +7,20 @@ from pathlib import Path
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 
+# v16: the raw_metadata fields something reads, as posts columns (see
+# meta_fields), with their declared types for the migration.
+META_COLUMNS = (
+    ("username", "TEXT"), ("full_name", "TEXT"), ("location_pk", "TEXT"),
+    ("location_name", "TEXT"), ("location_lat", "REAL"), ("location_lng", "REAL"),
+)
+
 # Every column of posts except id. upsert_post() nulls out anything the caller
 # doesn't pass, so a --force redo can never mix old and new data in one row.
 POST_COLUMNS = (
     "url", "shortcode", "reviewer_handle", "upload_date", "duration_seconds",
     "caption", "transcript", "transcript_engine", "low_content", "status",
     "error", "fetched_at", "raw_metadata", "segments", "language",
+    *(c for c, _ in META_COLUMNS),
 )
 
 
@@ -82,6 +90,13 @@ def connect() -> sqlite3.Connection:
         for table, col in LANGUAGE_COLUMNS:
             if table in tables:
                 _add_column(conn, table, col, "TEXT")
+    if 0 < version < 16:
+        # v16 promotes raw_metadata's handle, display name and location tag
+        # to posts columns, the same way: for every older file, idempotent.
+        # Only the columns -- filling them parses every stored blob, which
+        # is `ingest slim-metadata`'s job, in batches, not every connect's.
+        for col, decl in META_COLUMNS:
+            _add_column(conn, "posts", col, decl)
     if version == 0:
         conn.executescript(SCHEMA.read_text())
     elif version in (1, 2, 3, 4, 5):
@@ -130,6 +145,9 @@ def connect() -> sqlite3.Connection:
     elif version == 14:
         # v15 adds the embeds table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
+    elif version == 15:
+        # v16, the promoted metadata fields: their columns are added above.
+        conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
@@ -167,6 +185,119 @@ def upsert_post(conn: sqlite3.Connection, **fields) -> int:
     ).fetchone()[0]
     conn.commit()
     return post_id
+
+
+# What raw_metadata leaves out (v16): the parts that are big and that nothing
+# reads. Measured 2026-10-15 they made raw_metadata 80% of reels.db. Most are
+# signed CDN URLs, dead within days of the fetch: every rendition of the video
+# and its thumbnail, and the DASH manifest that lists them again. The rest is
+# the creator's own profile timeline -- other posts, with their media -- which
+# the reel page inlines into the post's user object, so every post repeated it.
+BULKY_META = ("formats", "thumbnails", "requested_formats", "requested_downloads")  # yt-dlp's
+BULKY_IG = ("image_versions2", "video_versions", "video_dash_manifest", "display_uri")
+BULKY_IG_USER = ("polaris_ordered_timeline_connection", "profile_pic_url",
+                 "profile_image_uri")
+
+
+def slim_meta(meta: dict) -> dict:
+    """`meta` without the BULKY_* keys. Everything else stays as fetched --
+    caption, tags, coauthors, location, music, counts -- in the same order,
+    so slimming a slimmed blob changes nothing."""
+    out = {k: v for k, v in meta.items() if k not in BULKY_META}
+    ig = out.get("ig")
+    if isinstance(ig, dict):
+        out["ig"] = ig = {k: v for k, v in ig.items() if k not in BULKY_IG}
+        if isinstance(ig.get("user"), dict):
+            ig["user"] = {k: v for k, v in ig["user"].items() if k not in BULKY_IG_USER}
+    return out
+
+
+def meta_fields(meta: dict) -> dict:
+    """The posts columns that come from a reel's metadata: the v16 fields read
+    out of it, and raw_metadata itself, slimmed. Both the fetch and
+    slim_posts write through this, so a backfilled row reads like a new one."""
+    ig = meta.get("ig") if isinstance(meta.get("ig"), dict) else {}
+    loc = ig.get("location") if isinstance(ig.get("location"), dict) else {}
+    pk = loc.get("pk")
+    return {
+        # yt-dlp's names, which reelpage.to_meta kept: 'channel' is the
+        # @username, 'uploader' the display name
+        "username": meta.get("channel"),
+        "full_name": meta.get("uploader"),
+        # Text, as Instagram sends the newer ones: 18 digits is past what a
+        # JavaScript number holds exactly (122097386270017030)
+        "location_pk": None if pk is None else str(pk),
+        "location_name": loc.get("name"),
+        "location_lat": loc.get("lat"),
+        "location_lng": loc.get("lng"),
+        "raw_metadata": json.dumps(slim_meta(meta)),
+    }
+
+
+def slim_posts(conn: sqlite3.Connection, batch: int = 200, dry_run: bool = False,
+               say=None) -> dict:
+    """Bring rows written before v16 in line with new ones: fill the v16
+    columns from raw_metadata and drop its bulky parts.
+
+    Safe beside a live `ingest run`. Each batch is read and rewritten inside
+    one short write transaction, so a row the run rewrites meanwhile is never
+    put back to what it held before, and the run's busy_timeout covers the
+    wait. Resumable: a row that is already slim compares equal and is left
+    alone, so a rerun -- after a kill, or for rows an older checkout wrote
+    since -- rewrites only what still needs it.
+
+    Returns {rows, changed, unreadable, before, after}: before/after are the
+    bytes of raw_metadata across the rows read.
+    """
+    if batch < 1:
+        raise ValueError(f"batch must be at least 1, not {batch}")
+    stats = {"rows": 0, "changed": 0, "unreadable": 0, "before": 0, "after": 0}
+    cols = [c for c, _ in META_COLUMNS] + ["raw_metadata"]
+    sets = ", ".join(f"{c} = :{c}" for c in cols)
+    # Without secure_delete a freed page keeps its old bytes, and the nightly
+    # snapshot (backup.sh: the backup API copies every page, free or not,
+    # then gzips) stays as big as before until a VACUUM. Zeroed, they gzip
+    # to nothing.
+    secure = conn.execute("PRAGMA secure_delete").fetchone()[0]
+    conn.execute("PRAGMA secure_delete = ON")
+    conn.commit()   # BEGIN IMMEDIATE cannot start inside an open transaction
+    last = 0
+    try:
+        while True:
+            if not dry_run:
+                conn.execute("BEGIN IMMEDIATE")
+            try:
+                rows = conn.execute(
+                    f"SELECT id, {', '.join(cols)} FROM posts "
+                    "WHERE id > ? AND raw_metadata IS NOT NULL ORDER BY id LIMIT ?",
+                    (last, batch)).fetchall()
+                todo = []
+                for r in rows:
+                    try:
+                        new = meta_fields(json.loads(r["raw_metadata"]))
+                    except ValueError:
+                        stats["unreadable"] += 1   # left exactly as it is
+                        continue
+                    stats["before"] += len(r["raw_metadata"].encode())
+                    stats["after"] += len(new["raw_metadata"].encode())
+                    if any(new[c] != r[c] for c in cols):
+                        todo.append({**new, "id": r["id"]})
+                if todo and not dry_run:
+                    conn.executemany(f"UPDATE posts SET {sets} WHERE id = :id", todo)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            stats["rows"] += len(rows)
+            stats["changed"] += len(todo)
+            if len(rows) < batch:
+                return stats
+            last = rows[-1]["id"]
+            if say and stats["rows"] % 5000 < batch:
+                say(f"  {stats['rows']} rows read, {stats['changed']} "
+                    f"{'to rewrite' if dry_run else 'rewritten'}")
+    finally:
+        conn.execute(f"PRAGMA secure_delete = {('OFF', 'ON', 'FAST')[secure]}")
 
 
 # Some reels never come back: deleted, restricted, or served without any

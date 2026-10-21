@@ -111,9 +111,10 @@ def pick_video(versions: list[dict], min_height: int = 800) -> dict:
 
 
 def to_meta(post: dict, duration: float | None) -> dict:
-    """The keys the rest of the pipeline reads (process_url, cli._handle),
+    """The keys the rest of the pipeline reads (finish_one, db.meta_fields),
     named as yt-dlp named them so nothing downstream changes, plus the
-    whole post object under `ig`."""
+    whole post object under `ig` -- stored minus its bulky parts
+    (db.slim_meta)."""
     user = post.get("user") or post.get("owner") or {}
     cap = post.get("caption")
     ts = post.get("taken_at")

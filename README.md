@@ -175,6 +175,17 @@ caffeinate -i ./backup.sh >> backup.log 2>&1 &
 ingest prune --dry-run
 ingest prune
 
+# shrink reels.db (one-time, for reels fetched before schema v16; new ones
+# are stored slim): drops the creator's timeline, the signed CDN URLs and the
+# DASH manifest from each stored raw_metadata and fills posts.username,
+# full_name and location_*. Safe beside a running `ingest run`, and to
+# interrupt and rerun. The nightly snapshot shrinks at once; the file only
+# with --vacuum, which needs ~2x the remaining data free and holds the
+# database while it runs (~20s), so do that while the run sleeps.
+ingest slim-metadata --dry-run
+ingest slim-metadata
+ingest slim-metadata --vacuum
+
 # rows for the validation tracker's T1_Extraction tab (Google Sheets):
 # copies predictions to the clipboard; paste into the first empty "#" cell
 # and Sheets splits the columns automatically

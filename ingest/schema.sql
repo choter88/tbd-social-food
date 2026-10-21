@@ -66,6 +66,14 @@
 --      (video), only a still that links to Instagram (image: a licensed
 --      track keeps the file out), or its broken page (broken); unknown when
 --      the page could not be read. Rechecked over time: ingest/embeds.py.
+-- v16: the raw_metadata fields anything reads, as columns: posts.username
+--     and full_name (the exports' handle and display name) and the post's
+--     Instagram location tag (location_*). raw_metadata was 80% of the file
+--     -- every post carried the creator's timeline, every rendition's
+--     signed CDN URL and a DASH manifest -- and the exports parsed all of
+--     it to find a handle. Those parts are no longer stored (db.slim_meta);
+--     `ingest slim-metadata` brings older rows in line. Additive (ALTER
+--     TABLE).
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -81,7 +89,10 @@ CREATE TABLE IF NOT EXISTS posts (
     status            TEXT NOT NULL CHECK (status IN ('ok', 'fetch_failed', 'transcribe_failed', 'extract_failed')),
     error             TEXT,
     fetched_at        TEXT,   -- ISO timestamp, UTC
-    raw_metadata      TEXT,   -- full yt-dlp info JSON, as fetched
+    -- The reel's metadata as fetched (yt-dlp's info JSON, or reelpage.to_meta
+    -- with the page's post object under "ig"), minus the bulky parts nothing
+    -- reads: see db.slim_meta.
+    raw_metadata      TEXT,
     -- Failed tries. Deliberately NOT in POST_COLUMNS: upsert_post rewrites
     -- every column it knows about, so counting attempts there would reset
     -- the count on the very write that records the failure.
@@ -93,7 +104,18 @@ CREATE TABLE IF NOT EXISTS posts (
     segments          TEXT,
     -- ISO 639-1 code of what whisper heard ("en", "ja"); NULL before v14 or
     -- with no audio.
-    language          TEXT
+    language          TEXT,
+    -- v16, copied out of raw_metadata as fetched (db.meta_fields). NULL on
+    -- rows written before v16 until `ingest slim-metadata` fills them.
+    username          TEXT,     -- the @username Instagram credits ('channel')
+    full_name         TEXT,     -- that account's display name ('uploader')
+    -- The post's location tag (ig.location): a place, or often just a city.
+    -- NULL when untagged, and on reels fetched through yt-dlp, which never
+    -- recorded one. lat/lng can be NULL on a tag that has a name.
+    location_pk       TEXT,     -- Instagram's id for the place, as text
+    location_name     TEXT,
+    location_lat      REAL,
+    location_lng      REAL
 );
 
 -- One row per extraction run (one `ingest url` / `reextract` call for a post).
@@ -274,5 +296,5 @@ CREATE TABLE IF NOT EXISTS embeds (
     detail      TEXT
 );
 
--- Last on purpose: a migration stopped partway must not already read as v15.
-PRAGMA user_version = 15;
+-- Last on purpose: a migration stopped partway must not already read as v16.
+PRAGMA user_version = 16;
