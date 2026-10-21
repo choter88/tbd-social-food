@@ -62,7 +62,10 @@
 --     its name in its own script (mentions.restaurant_name_native; the
 --     restaurant_name column stays Latin, so keys and geocoding are as
 --     before). Additive (ALTER TABLE).
-PRAGMA user_version = 14;
+-- v15: added embeds — whether Instagram's embed of a reel carries its video
+--      (video), only a still that links to Instagram (image: a licensed
+--      track keeps the file out), or its broken page (broken); unknown when
+--      the page could not be read. Rechecked over time: ingest/embeds.py.
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -259,3 +262,17 @@ CREATE TABLE IF NOT EXISTS candidates (
     updated_at      TEXT,
     PRIMARY KEY (handle, city)
 );
+
+-- One row per published reel's embed page (ingest/embeds.py). Not columns
+-- on posts: those are written once, and an embed's state changes (a music
+-- claim, a takedown), so it carries when it was last checked.
+CREATE TABLE IF NOT EXISTS embeds (
+    shortcode   TEXT PRIMARY KEY,
+    state       TEXT NOT NULL CHECK (state IN ('video', 'image', 'broken', 'unknown')),
+    checked_at  TEXT NOT NULL,          -- UTC ISO, the last check
+    attempts    INTEGER NOT NULL DEFAULT 1,
+    detail      TEXT
+);
+
+-- Last on purpose: a migration stopped partway must not already read as v15.
+PRAGMA user_version = 15;
