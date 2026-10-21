@@ -6,7 +6,7 @@ Run with: python test_discover.py
 import json
 
 from ingest.discover import (CITIES, PAGE_SEP, city_name, clean_finding, ig_handles,
-                             parse, passes)
+                             parse, passes, prefilter)
 
 
 INTERNATIONAL = ["tokyo", "seoul", "bangkok", "taipei", "mexico-city", "paris",
@@ -14,7 +14,7 @@ INTERNATIONAL = ["tokyo", "seoul", "bangkok", "taipei", "mexico-city", "paris",
 
 
 def test_cities() -> None:
-    assert len(CITIES) == 25
+    assert len(CITIES) == 28
     assert CITIES["denver"] == "Denver, Colorado" and CITIES["atlanta"] == "Atlanta, Georgia"
     # every metro needs its subreddit too: Denver was added without one and
     # its discovery died with KeyError halfway through (2026-09-27)
@@ -112,7 +112,25 @@ def test_parse_splits_a_truncated_answer() -> None:
         assert "one page" in str(e)
 
 
+def test_prefilter_keeps_the_rows_handle() -> None:
+    # Opus 5.5 writes handles back as "@allie.eats"; cmd_discover saves each
+    # verdict by its handle, so an "@" there saved nothing for SF (2026-10-14).
+    class C:
+        def __init__(self):
+            self.beta = self.messages = self
+        def create(self, **kw):
+            return _Resp(json.dumps({"verdicts": [
+                {"handle": "@Allie.Eats", "is_person": True, "is_food_reviewer": True,
+                 "city_match": False, "reason": "LA based"}]}), "end_turn")
+    rows = [{"handle": "allie.eats", "sources": "[]"}, {"handle": "skipped", "sources": "[]"}]
+    out = prefilter(rows, "San Francisco, California", client=C())
+    assert [v["handle"] for v in out] == ["allie.eats", "skipped"], out
+    assert out[0]["reason"] == "LA based" and not out[0]["city_match"]
+    assert out[1]["reason"] == "no verdict returned" and passes(out[1])
+
+
 if __name__ == "__main__":
+    test_prefilter_keeps_the_rows_handle()
     test_parse_splits_a_truncated_answer()
     test_cities()
     test_clean_finding()

@@ -476,6 +476,29 @@ Knobs (env): `DISCOVER_MODEL` (default claude-opus-5-5), `SCORE_MODEL` (default 
 profiles). `ingest profiles` needs the same Full Disk Access terminal as
 `collect`.
 
+## Duplicate places
+
+The site folds spellings of one restaurant into one pin in its own
+`src/canon.py`: spacing, "&"/"+"/"and", plurals ("Taco Masa" = "Tacomasa",
+"Pit Burgers" = "Pit Burger"). A misheard or padded name is beyond that --
+"Jumunjin" / "Jumin Jin", "Seoul Stop" / "Seoul Stop at The Source OC" -- so
+`ingest place-dupes` finds look-alikes in one city (a name that is another plus
+words, near-identical letters, or two exact pins on one spot) and has Claude
+decide each pair once from the names, addresses, distance and dishes:
+
+```bash
+ingest place-dupes --dry-run      # the undecided pairs, nothing asked
+ingest place-dupes --limit 200    # judge them (site-publish.sh runs this nightly)
+```
+
+Every decision is a row in the site's
+`src/pipeline/reference/place_merges.tsv`, which `merge_dupes()` obeys. To
+overrule Claude, add a row for the same pair with your name in `by` (and
+`same` or `different`): a person's row always wins. When unsure Claude says
+`different` -- a missed duplicate is a second pin, a wrong merge is someone at
+the wrong restaurant. Two exact pins more than 300 m apart are never asked
+about (branches, namesakes).
+
 ## Geocoding and contacts
 
 `ingest geocode` turns extracted restaurant names into coordinates; `ingest

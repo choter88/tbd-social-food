@@ -68,6 +68,10 @@ CITIES = {
     "dc": "Washington, DC",
     "denver": "Denver, Colorado",
     "atlanta": "Atlanta, Georgia",
+    # Northern California (2026-10-14)
+    "san-francisco": "San Francisco, California",
+    "san-jose": "San Jose, California",
+    "sacramento": "Sacramento, California",
     # International, first round (2026-10-01)
     "tokyo": "Tokyo, Japan",
     "seoul": "Seoul, South Korea",
@@ -172,6 +176,7 @@ SUBREDDITS = {
     "minneapolis": "Minneapolis", "nashville": "nashville",
     "philadelphia": "philadelphia", "dc": "washingtondc",
     "denver": "Denver", "atlanta": "Atlanta",
+    "san-francisco": "sanfrancisco", "san-jose": "SanJose", "sacramento": "Sacramento",
     "tokyo": "Tokyo", "seoul": "seoul", "bangkok": "Bangkok", "taipei": "taipei",
     "mexico-city": "MexicoCity", "paris": "paris", "rome": "rome",
     "barcelona": "Barcelona", "istanbul": "istanbul", "london": "london",
@@ -433,7 +438,9 @@ def prefilter(rows: list[dict], city: str, *, client=None) -> list[dict]:
         for r in batch:
             # A handle the model skipped passes: the profile stage is the
             # real check, and a silent drop here is invisible later.
-            out.append(got.get(r["handle"], {
-                "handle": r["handle"], "is_person": True, "is_food_reviewer": True,
-                "city_match": True, "reason": "no verdict returned"}))
+            # The verdict carries the row's own handle: the model writes it
+            # back as "@handle" (since Opus 5.5), and the caller saves by it.
+            out.append({**got.get(r["handle"], {
+                "is_person": True, "is_food_reviewer": True,
+                "city_match": True, "reason": "no verdict returned"}), "handle": r["handle"]})
     return out

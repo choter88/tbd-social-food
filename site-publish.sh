@@ -124,16 +124,24 @@ fi
 # 3. Build: names for new creators, the index (twice, around the roster
 # prune -- see sync_roster.py), the page data, then every page with the
 # logo palette refreshed. The site repo's README steps, in order.
+# Between the index and the page data, Claude judges tonight's new look-alike
+# places (ingest/dupes.py) so from_db.py folds the ones that are one
+# restaurant. Run from here, not the site: ingest reads .env and reels.db from
+# its working directory. Capped by DUPES_LIMIT pairs a night; a failure only
+# leaves the new look-alikes split until tomorrow.
 if ! {
   ingest export-names | python3 "$SITE/src/merge_names.py" \
   && ( cd "$SITE" && python3 src/export_db.py && python3 src/sync_roster.py \
-       && python3 src/export_db.py \
-       && cd src/pipeline && python3 from_db.py && python3 to_js.py && python3 assemble.py \
+       && python3 src/export_db.py ) \
+  && { ingest place-dupes --site "$SITE" --limit "${DUPES_LIMIT:-200}" \
+       || echo "place-dupes: failed — tonight's look-alikes stay split"; } \
+  && ( cd "$SITE/src/pipeline" && python3 from_db.py && python3 to_js.py && python3 assemble.py \
        && cd ../.. && python3 src/build_all.py --palette )
 } > "$BUILD_LOG" 2>&1; then
   echo "site: build failed — nothing pushed tonight. Last lines ($BUILD_LOG):"
   tail -8 "$BUILD_LOG"; return 1
 fi
+grep -E '^place-dupes: ([0-9]+ merged|failed)' "$BUILD_LOG" | sed 's/^/site: /'
 
 # 4. The demo's own self-test, served over HTTP the way Replit serves it.
 # Its dish-search and ranking checks ask the live database, under the
