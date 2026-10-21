@@ -1514,8 +1514,10 @@ def cmd_run(conn, from_file: str, path: str, browser: str | None) -> None:
     prune_batch_file(conn, path)
 
 
-def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
-    """Resolve distinct restaurants to coordinates.
+def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float,
+                metro_limit: int | None = None) -> None:
+    """Resolve distinct restaurants to coordinates, then rescue what that
+    left unpinned from the corpus's own evidence (rescue_unpinned).
 
     Sequential and rate-limited (ArcGIS throttles hard under parallel load),
     and every result is committed as it lands so a killed run keeps what it
@@ -1524,9 +1526,14 @@ def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
     todo = db.places_to_geocode(conn, redo)
     if limit:
         todo = todo[:limit]
-    if not todo:
+    if todo:
+        resolve_places(conn, todo, sleep)
+    else:
         print("nothing to geocode — every place is already resolved")
-        return
+    rescue_unpinned(conn, sleep, metro_limit)
+
+
+def resolve_places(conn, todo: list[dict], sleep: float) -> None:
     print(f"{len(todo)} places to resolve (most-reviewed first)")
     counts, anchors = {}, {}   # anchors: city -> centroid, fetched once each
     # what the corpus says each city name means, for texts that do not say
@@ -1548,6 +1555,54 @@ def cmd_geocode(conn, limit: int | None, redo: bool, sleep: float) -> None:
         else:
             print(f"  [{i}/{len(todo)}] {p['name']}: {got.get('flag')}")
     print("\n" + ", ".join(f"{k}: {v}" for k, v in sorted(counts.items())))
+
+
+def rescue_unpinned(conn, sleep: float, metro_limit: int | None) -> None:
+    """Second chances for AMBIGUOUS, LOW_SCORE and NOT_FOUND places, from
+    the Instagram location tags on their reels and where their creators are
+    based (geocode.Corpus.rescue).
+
+    A place with a city is checked against its tags from the database alone,
+    on every run. One with no city costs a geocoder request, asked once per
+    place (its query is recorded, pinned or not), and at most `metro_limit`
+    of them a run, most-reviewed first: the first run has thousands to ask,
+    and a night's publish should not wait on all of them.
+    """
+    places = db.all_places(conn)
+    mentions = db.mention_evidence(conn)
+    corpus = geocode.corpus(places, mentions, db.creator_metros(conn))
+    by_key = collections.defaultdict(list)
+    for m in mentions:
+        by_key[m["key"]].append(m)
+    todo = sorted((p for p in places if p["flag"] in geocode.RESCUE_FLAGS and by_key[p["place_key"]]),
+                  key=lambda p: -len(by_key[p["place_key"]]))
+    print(f"\nrescue: {len(todo)} unpinned places, {len(corpus.homes)} creators with a home")
+    counts, asked = collections.Counter(), 0
+    for p in todo:
+        ask = metro_limit is None or asked < metro_limit
+        got = corpus.rescue(p, by_key[p["place_key"]], ask=ask, sleep=sleep)
+        if got is None:
+            continue
+        if not p["city"]:
+            asked += 1
+        db.save_place(conn, p["place_key"], p["name"], p["city"], got, now_iso())
+        how = f"pinned via {got['source']}" if got.get("lat") is not None else "asked, still AMBIGUOUS"
+        counts[how] += 1
+        if got.get("lat") is not None:
+            print(f"  {p['name']} ({p['flag']}) -> {got['lat']:.5f},{got['lon']:.5f}: {got['query']}")
+    # a pin on a place with no city was this pass's own; a reel that has
+    # joined it since from somewhere else takes it back
+    for p in places:
+        ms = by_key[p["place_key"]]
+        if (p["lat"] is not None and not p["place_key"].split("|")[-1] and ms
+                and not corpus.holds(p, ms)):
+            db.save_place(conn, p["place_key"], p["name"], None,
+                          {"flag": "AMBIGUOUS", "precision": "none", "query": p["query"]}, now_iso())
+            counts["unpinned again: a reel from elsewhere"] += 1
+            print(f"  {p['name']}: unpinned, a reel of it is not near {p['lat']:.5f},{p['lon']:.5f}")
+    capped = metro_limit is not None and asked >= metro_limit
+    print("rescue: " + (", ".join(f"{k}: {v}" for k, v in sorted(counts.items())) or "nothing new")
+          + (f" (stopped asking at --metro-limit {metro_limit})" if capped else ""))
 
 
 def cmd_contacts(conn, limit: int | None, sleep: float) -> None:
@@ -2459,6 +2514,10 @@ def main() -> None:
                    help="re-resolve places already resolved")
     p.add_argument("--sleep", type=float, default=1.1,
                    help="seconds between requests (default: %(default)s)")
+    p.add_argument("--metro-limit", type=int, default=300,
+                   help="places with no city to ask the geocoder about in their "
+                        "creator's metro, at most, this run (default: %(default)s; "
+                        "each is asked once)")
 
     p = sub.add_parser("contacts",
                        help="phone/website from OpenStreetMap for exact-address "
@@ -2703,7 +2762,7 @@ def main() -> None:
         elif args.cmd == "status":
             cmd_status(conn)
         elif args.cmd == "geocode":
-            cmd_geocode(conn, args.limit, args.redo, args.sleep)
+            cmd_geocode(conn, args.limit, args.redo, args.sleep, args.metro_limit)
         elif args.cmd == "contacts":
             cmd_contacts(conn, args.limit, args.sleep)
         elif args.cmd == "shrink":

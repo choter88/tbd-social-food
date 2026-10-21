@@ -1,8 +1,11 @@
 """The geocoder's city anchor reads the state or country the location text
 names, and a full street address with a ZIP is trusted over the anchor.
+And the rescue of what it leaves unpinned: a reel's own Instagram location
+tag, and its creator's home metro, taken only when nothing contradicts them.
 
-The answers are ArcGIS's own, recorded once (test_fixtures/
-arcgis_anchor_context.json); nothing here touches the network.
+The anchor answers are ArcGIS's own, recorded once (test_fixtures/
+arcgis_anchor_context.json); the rescue's are written out below, shaped like
+ArcGIS's. Nothing here touches the network.
 Run with: python test_geocode.py"""
 
 import json
@@ -136,6 +139,260 @@ def test_a_street_address_with_a_zip_beats_the_anchor(asked) -> None:
         assert got.get("lat") is None, got
     finally:
         geocode.city_anchor = real
+
+
+# ── rescue ────────────────────────────────────────────────────────────────
+
+LA, NYC, PAS = (34.05, -118.25), (40.73, -73.99), (34.147, -118.144)
+
+
+def poi(name, at, score=100.0, city="Los Angeles"):
+    """One ArcGIS POI candidate."""
+    return {"score": score, "location": {"x": at[1], "y": at[0]},
+            "attributes": {"Addr_type": "POI", "Match_addr": f"{name}, {city}",
+                           "Place_addr": f"1 Main St, {city}, California", "City": city}}
+
+
+def tag(name, at, pk="1"):
+    return {"pk": pk, "name": name, "lat": at[0], "lon": at[1]}
+
+
+def near(at, dx_km=0.0, dy_km=0.0):
+    return (at[0] + dy_km / 111.0, at[1] + dx_km / 92.0)
+
+
+class Asked:
+    """geocode.arcgis, answered from a dict. Records what it was asked."""
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+
+    def __call__(self, query, timeout=25, country=None, max_locations=3):
+        self.asked.append(query)
+        return self.answers.get(query, [])[:max_locations]   # ArcGIS's top N, as asked
+
+
+def with_answers(answers):
+    def wrap(fn):
+        def run():
+            real = geocode.arcgis
+            geocode.arcgis = Asked(answers)
+            try:
+                fn(geocode.arcgis)
+            finally:
+                geocode.arcgis = real
+        run.__name__ = fn.__name__
+        return run
+    return wrap
+
+
+def corpus(extra_places=(), mentions=(), metros=None):
+    """A corpus with two creators who have homes: @la_eater, six places in
+    Los Angeles, and @ny_eater, six in New York. Plus whatever a test adds."""
+    places, ms = [], []
+    for who, at, city in (("la_eater", LA, "Los Angeles"), ("ny_eater", NYC, "New York")):
+        for i in range(6):
+            key = f"{who} spot {i}|{city.lower()}"
+            places.append({"place_key": key, "name": f"{who} spot {i}", "city": city,
+                           "lat": near(at, i)[0], "lon": near(at, i)[1], "flag": None,
+                           "query": None, "source": "arcgis"})
+            ms.append({"key": key, "name": f"{who} spot {i}", "city": city, "post": f"{who}{i}",
+                       "handle": who, "type": "dedicated", "tag": None, "native": None})
+    places += list(extra_places)
+    ms += list(mentions)
+    return geocode.corpus(places, ms, metros)
+
+
+def unpinned(name, city=None, flag=None, query=None):
+    return {"place_key": geocode.place_key(name, city), "name": name, "city": city,
+            "lat": None, "lon": None, "query": query, "source": None,
+            "flag": flag or ("LOW_SCORE" if city else "AMBIGUOUS")}
+
+
+def reel(name, post, handle, city=None, at=None, tag_name=None, kind="dedicated", native=None, pk="1"):
+    return {"key": geocode.place_key(name, city), "name": name, "city": city, "post": post,
+            "handle": handle, "type": kind, "native": native,
+            "tag": tag(tag_name or name, at, pk) if at else None}
+
+
+def test_same_name() -> None:
+    s = geocode.same_name
+    assert not s("Crab N Spice", "Crab N Grab"), "they share 'crab', which names_agree takes"
+    assert geocode.names_agree("Crab N Spice", "Crab N Grab")
+    assert s("Pas Joli", "Pasjoli") and s("Major Domo", "Majordomo")
+    assert s("Baekjeong Korean BBQ", "Baekjeong Lynnwood"), "the tag names its branch"
+    assert s("Little Skewers", "Little Skewer") and s("Kabuki Japanese Restaurant", "Kabuki Restaurant Huntington Beach")
+    assert not s("Sushi Yu", "Sushi Me") and not s("Natalie's Sugarcane", "Natalie's on Alki")
+    # a name with no distinctive words agrees with anything under names_agree
+    assert geocode.names_agree("Coffee &", "Buena Park, California") and not s("Coffee &", "Buena Park, California")
+    # a tag in Japanese: only our name in its own script can match it
+    assert geocode.names_agree("Toyoda-ya", "あんこう鍋・白子鍋 豊田屋")
+    assert s("Toyoda-ya", "あんこう鍋・白子鍋 豊田屋", "豊田屋") and not s("Toyoda-ya", "あんこう鍋・白子鍋 豊田屋")
+    assert not s("Kaki to Kai", "築地本願寺", "牡蠣と貝"), "a temple near the place is not the place"
+
+
+def test_ig_tag() -> None:
+    t = geocode.ig_tag('{"pk": 214063824, "lat": 34.1467, "lng": -118.1488, "name": "Pasadena, California"}')
+    assert t == {"pk": "214063824", "name": "Pasadena, California", "lat": 34.1467, "lon": -118.1488}
+    assert geocode.ig_tag({"pk": 1, "lat": None, "lng": None, "name": "ZOE Coffee and Tacos"}) is None
+    assert geocode.ig_tag({"pk": 1, "name": "Supreme Dumplings"}) is None
+    assert geocode.ig_tag({"pk": 1, "lat": 0, "lng": 0, "name": "x"}) is None
+    assert geocode.ig_tag(None) is None and geocode.ig_tag("not json") is None
+
+
+def test_tag_kind() -> None:
+    towns = geocode.towns(["Los Angeles", "Venice", "Tokyo", "new york", "San Dimas"])
+    k = lambda n: geocode.tag_kind(n, towns)
+    assert k("Los Angeles, California") == "town" and k("Venice") == "town"
+    assert k("Koreatown, Los Angeles") == "town" and k("Tokyo, Japan") == "town"
+    assert k("New York") == "town", "a state's name that is also a city"
+    assert k("Arizona") == "region" and k("Japan") == "region" and k("California, USA") == "region"
+    assert k("Trader Joe's-San Dimas,CA") == "town", "costs a pin, never a wrong one"
+    assert k("Crab N Grab") == "poi" and k("Venice Steakhouse") == "poi" and k("臺北大巨蛋") == "poi"
+
+
+def test_shared_tags() -> None:
+    city, hall, shop = tag("Venice", LA, "9"), tag("Grand Central Market", LA, "8"), tag("Masani Pizza", LA, "7")
+    tagged = ([(city, [(f"place {i}", None)]) for i in range(8)] + [(city, [("Venice Steakhouse", None)])]
+              + [(hall, [(n, None)]) for n in ("Eggslut", "Sarita's Pupuseria", "Wexler's Deli")]
+              + [(shop, [("Masani Pizza", None)]), (shop, [("Masani Pizza Place", None)]), (shop, [])])
+    assert geocode.shared_tags(tagged) == {"9", "8"}, "Masani's own page is on three reels of Masani"
+
+
+def test_home() -> None:
+    la = [(*near(LA, i), "Los Angeles") for i in range(6)]
+    ny = [(*near(NYC, i), "New York") for i in range(4)]
+    tokyo = [(35.68 + i / 100, 139.76, "Tokyo") for i in range(5)]
+    h = geocode.home(la + ny)
+    assert h["city"] == "Los Angeles" and geocode.km(h["lat"], h["lon"], *LA) < 10, "six of ten is home"
+    assert geocode.home(la[:4] + ny + tokyo) is None, "four of thirteen is travelling"
+    assert geocode.home(la[:4]) is None, "too few to tell"
+    # discovered for a metro: a newcomer with two places is placed there; a
+    # creator whose places are mostly elsewhere is not
+    homes = geocode.homes({"a": la, "b": la[:2], "c": la[:1] + tokyo}, {"a": "los-angeles", "b": "los-angeles", "c": "los-angeles"})
+    assert homes["b"]["city"] == "Los Angeles" and "c" not in homes
+
+
+def test_a_tag_by_another_name_is_refused() -> None:
+    c = corpus()
+    place = unpinned("Crab N Spice", "Los Angeles")
+    got = c.rescue(place, [reel("Crab N Spice", "p1", "la_eater", "Los Angeles", near(LA, 2), "Crab N Grab")])
+    assert got is None
+    got = c.rescue(place, [reel("Crab N Spice", "p1", "la_eater", "Los Angeles", near(LA, 2), "Crab N Spice LA")])
+    assert got["source"] == "instagram" and got["precision"] == "poi" and got["flag"] is None
+    assert abs(got["lat"] - near(LA, 2)[0]) < 1e-9 and got["city"] == "Los Angeles"
+
+
+def test_a_city_tag_is_no_pin() -> None:
+    # a city is a town once any reel has named it
+    c = corpus(mentions=[reel("Gjusta", "v1", "la_eater", "Venice")])
+    for name, tag_name in (("Venice Steakhouse", "Venice"), ("Boston Market", "Boston, Massachusetts")):
+        got = c.rescue(unpinned(name, "Los Angeles"), [reel(name, "p1", "la_eater", "Los Angeles", LA, tag_name)])
+        assert got is None, (name, got)
+
+
+def test_a_tag_in_another_city_is_refused() -> None:
+    c = corpus()
+    # tagged in New York, but the video said Los Angeles: one of them is wrong
+    reels = [reel("Joe's Pizza", "p1", "la_eater", "Los Angeles", near(NYC, 1))]
+    assert c.rescue(unpinned("Joe's Pizza", "Los Angeles"), reels) is None
+    assert c.rescue(unpinned("Joe's Pizza", "New York"), [dict(reels[0], city="New York")])["lat"]
+
+
+def test_a_branch_the_corpus_knows_keeps_an_untagged_reel_out() -> None:
+    other = {"place_key": "jinya|pasadena", "name": "Jinya", "city": "Pasadena", "lat": PAS[0],
+             "lon": PAS[1], "flag": None, "query": None, "source": "arcgis"}
+    c = corpus([other])
+    tagged = reel("Jinya", "p1", "la_eater", "Los Angeles", near(LA, 3), "JINYA. West Hollywood")
+    untagged = reel("Jinya", "p2", "la_eater", "Los Angeles")
+    assert c.rescue(unpinned("Jinya", "Los Angeles"), [tagged, untagged]) is None, "p2 may be Pasadena's"
+    assert c.rescue(unpinned("Jinya", "Los Angeles"), [tagged])["lat"], "every reel of it tagged this one"
+    two = dict(untagged, tag=tag("Jinya", near(LA, 20)))
+    assert c.rescue(unpinned("Jinya", "Los Angeles"), [tagged, dict(two, type="dedicated")]) is None, "two spots"
+
+
+@with_answers({})
+def test_a_place_with_a_city_never_asks(asked) -> None:
+    c = corpus()
+    for flag in geocode.RESCUE_FLAGS:
+        c.rescue(unpinned("Bestia", "Los Angeles", flag), [reel("Bestia", "p1", "la_eater", "Los Angeles")], sleep=0)
+    assert asked.asked == []
+
+
+@with_answers({
+    "Bestia, Los Angeles": [poi("Bestia", near(LA, 1))],
+    "Din Tai Fung, Los Angeles": [poi("Din Tai Fung", near(LA, -15)), poi("Din Tai Fung", near(LA, 20), 98.4, "Arcadia"),
+                                  poi("Din Tai Fung", near(LA, 0, 10), 98.4, "Glendale")],
+    "Howlin' Ray's, Los Angeles": [poi("Howlin' Ray's", near(LA, 0.2)), poi("Howlin' Ray's", PAS, 98.4, "Pasadena")],
+    "Starbucks, Los Angeles": [poi("Starbucks", near(LA, i)) for i in range(10)],
+    "Gjelina, Los Angeles": [poi("Gjusta", near(LA, -20))],
+})
+def test_no_city_asks_in_the_creators_metro(asked) -> None:
+    c = corpus()
+    got = c.rescue(unpinned("Bestia"), [reel("Bestia", "p1", "la_eater")], sleep=0)
+    assert got["source"] == "arcgis" and got["query"] == "Bestia, Los Angeles" and got["flag"] is None
+    assert geocode.km(got["lat"], got["lon"], *near(LA, 1)) < 0.1
+    # a chain with branches in the metro stays AMBIGUOUS, now with the query that showed it
+    for name in ("Din Tai Fung", "Howlin' Ray's", "Starbucks"):
+        got = c.rescue(unpinned(name), [reel(name, "p1", "la_eater")], sleep=0)
+        assert got == {"flag": "AMBIGUOUS", "precision": "none", "query": f"{name}, Los Angeles"}, got
+    got = c.rescue(unpinned("Gjelina"), [reel("Gjelina", "p1", "la_eater")], sleep=0)
+    assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, "Gjusta is not Gjelina"
+    # asked once: a place whose query is set is not asked again
+    n = len(asked.asked)
+    assert c.rescue(unpinned("Din Tai Fung", query="Din Tai Fung, Los Angeles"), [reel("Din Tai Fung", "p1", "la_eater")], sleep=0) is None
+    assert len(asked.asked) == n
+
+
+@with_answers({"Bestia, Los Angeles": [poi("Bestia", near(LA, 1))],
+               "Bestia, Los Angeles, California": [poi("Bestia", near(LA, 1))]})
+def test_no_city_and_no_one_metro_is_not_asked(asked) -> None:
+    c = corpus()
+    for reels in ([reel("Bestia", "p1", "stranger")],                                  # no home, no tag
+                  [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater")],  # two metros
+                  [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "stranger")]):  # one we can't place
+        assert c.rescue(unpinned("Bestia"), reels, sleep=0) is None
+    assert asked.asked == []
+    # a reel's tag places it, whoever posted it: a town's tag says which metro
+    got = c.rescue(unpinned("Bestia"), [reel("Bestia", "p1", "stranger", at=LA, tag_name="Los Angeles, California", pk="9")], sleep=0)
+    assert got["source"] == "arcgis" and asked.asked == ["Bestia, Los Angeles, California"]
+
+
+@with_answers({
+    "Crab N Spice, Los Angeles": [],
+    "Pho 87, Los Angeles": [poi("Pho 87", near(LA, 8))],
+    "Kei Coffee House, Los Angeles": [poi("Kei Coffee House", near(LA, 5, 0.2))],
+    "Tsujita, Los Angeles": [poi("Tsujita", near(LA, 5)), poi("Tsujita", near(LA, 9))],
+})
+def test_no_city_with_its_own_tag(asked) -> None:
+    c = corpus()
+    at = near(LA, 5)
+    # the geocoder knows none: the tag is the only branch anyone knows of
+    got = c.rescue(unpinned("Crab N Spice"), [reel("Crab N Spice", "p1", "ny_eater", at=at)], sleep=0)
+    assert got["source"] == "instagram" and got["city"] == "Los Angeles" and (got["lat"], got["lon"]) == at
+    # it knows one, and it is the tagged one: its record, which has an address
+    got = c.rescue(unpinned("Kei Coffee House"), [reel("Kei Coffee House", "p1", "la_eater", at=at)], sleep=0)
+    assert got["source"] == "arcgis" and got["street_address"]
+    # it knows one, somewhere else, or two: branches
+    for name in ("Pho 87", "Tsujita"):
+        got = c.rescue(unpinned(name), [reel(name, "p1", "la_eater", at=at)], sleep=0)
+        assert got["flag"] == "AMBIGUOUS" and got.get("lat") is None, (name, got)
+    # an untagged reel by a New Yorker could be another branch entirely
+    n = len(asked.asked)
+    assert c.rescue(unpinned("Crab N Spice"), [reel("Crab N Spice", "p1", "la_eater", at=at),
+                                               reel("Crab N Spice", "p2", "ny_eater")], sleep=0) is None
+    assert len(asked.asked) == n
+
+
+def test_a_pin_without_a_city_must_fit_every_reel() -> None:
+    # Its key has no city, so a later reel by the same name joins it from
+    # anywhere. ingest geocode asks this of every such pin on every run.
+    c = corpus()
+    pin = {"lat": near(LA, 1)[0], "lon": near(LA, 1)[1]}
+    assert c.holds(pin, [reel("Bestia", "p1", "la_eater")])
+    assert c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater", at=near(LA, 1))]), \
+        "a New Yorker who tagged it in Los Angeles"
+    assert not c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "ny_eater")])
+    assert not c.holds(pin, [reel("Bestia", "p1", "la_eater"), reel("Bestia", "p2", "stranger")])
 
 
 if __name__ == "__main__":
