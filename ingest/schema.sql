@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS places (
     lat             REAL,
     lon             REAL,
     precision       TEXT CHECK (precision IN ('poi', 'rooftop', 'street', 'none')),
-    source          TEXT,              -- arcgis | nominatim | manual
+    source          TEXT,              -- arcgis | instagram (the reel's own location tag) | nominatim | manual
     match_score     REAL,
     flag            TEXT CHECK (flag IN ('AMBIGUOUS', 'LOW_SCORE', 'NAME_DIFFERS', 'NOT_FOUND')),
     query           TEXT,              -- what we actually asked, for debugging a bad match

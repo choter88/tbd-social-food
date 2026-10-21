@@ -386,6 +386,53 @@ def save_place(conn: sqlite3.Connection, key: str, name: str, city: str | None,
     conn.commit()
 
 
+def all_places(conn: sqlite3.Connection) -> list[dict]:
+    """Every places row, for geocode.corpus()."""
+    return [dict(r) for r in conn.execute(
+        """SELECT place_key, name, city, lat, lon, flag, query, source
+             FROM places""")]
+
+
+def creator_metros(conn: sqlite3.Connection) -> dict:
+    """{handle: metro slug} for every creator discovery recorded one for."""
+    return dict(conn.execute(
+        "SELECT handle, city FROM creators WHERE city IS NOT NULL AND city != ''").fetchall())
+
+
+def mention_evidence(conn: sqlite3.Connection) -> list[dict]:
+    """Every mention in a post's latest extraction, with what geocode's rescue
+    reads about its reel: who posted it, and its Instagram location tag.
+
+    Each is {key (its place_key), name, city, loc, native, type
+    (mention_type), content (the extraction's content_type), post, handle,
+    tag (geocode.ig_tag(), or None)}.
+    """
+    from .geocode import ig_tag, place_key
+
+    rows = conn.execute(
+        """SELECT m.restaurant_name AS name, m.city AS city, m.location_text AS loc,
+                  m.restaurant_name_native AS native, m.mention_type AS type,
+                  e.content_type AS content, p.id AS post, p.reviewer_handle AS reviewer,
+                  CASE WHEN json_valid(p.raw_metadata)
+                       THEN json_extract(p.raw_metadata, '$.channel') END AS channel,
+                  CASE WHEN json_valid(p.raw_metadata)
+                       THEN json_extract(p.raw_metadata, '$.ig.location') END AS tag
+             FROM mentions m
+             JOIN extractions e ON e.id = m.extraction_id
+             JOIN posts p ON p.id = e.post_id
+            WHERE e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)
+              AND m.restaurant_name IS NOT NULL AND m.restaurant_name != ''""").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        channel, reviewer = d.pop("channel"), d.pop("reviewer")
+        d["handle"] = channel or reviewer    # yt-dlp's 'channel' is the @username, as cli._handle reads it
+        d["key"] = place_key(d["name"], d["city"])
+        d["tag"] = ig_tag(d["tag"])
+        out.append(d)
+    return out
+
+
 def places_for_contacts(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Places with a real street address and no contact lookup yet.
 
