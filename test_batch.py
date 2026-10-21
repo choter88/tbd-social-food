@@ -129,32 +129,43 @@ def test_score_command_uses_the_batch() -> None:
 
 
 def test_frames_command_uses_the_batch() -> None:
-    from ingest import cli, frames
+    from ingest import cli, db, frames
     saved = (cli.frames_todo, cli.prepare_frames, cli.store_frames, frames.pick_params, batch.run)
-    try:
-        rows = [{"id": i, "shortcode": f"S{i}"} for i in range(5)]
-        cli.frames_todo = lambda *a, **k: rows
-        # reel 0 needs no model call; the rest do
-        cli.prepare_frames = lambda conn, row, model, force, archive=False: (
-            ("no-dishes", None) if row["id"] == 0 else (None, {"args": (row["shortcode"],)}))
-        asked = []
-        frames.pick_params = lambda sc, model=None, **kw: asked.append(kw) or {"model": "m", "sc": sc}
-        sent, stored = {}, []
-        def fake_run(reqs, kind, refs=None, **kw):
-            sent["n"], sent["kind"] = len(reqs), kind
-            ok = NS(stop_reason="end_turn", content=[NS(type="text", text='{"picks": []}')])
-            return {r["custom_id"]: ((None, "expired") if r["params"]["sc"] == "S3" else (ok, None))
-                    for r in reqs}
-        batch.run = fake_run
-        cli.store_frames = lambda conn, row, ctx, reply, model: stored.append(row["shortcode"]) or "done"
-        cli.FRAMES_BATCH_CHUNK = 10
-        cli.cmd_frames(None, None, None, False, None)
-        assert sent == {"n": 4, "kind": "frames"}, sent
-        assert stored == ["S1", "S2", "S4"], stored
-        # batched requests ask for the hour-long cache on the shared prefix
-        assert asked and all(kw.get("cache_ttl") == "1h" for kw in asked), asked
-    finally:
-        cli.frames_todo, cli.prepare_frames, cli.store_frames, frames.pick_params, batch.run = saved
+    with tempfile.TemporaryDirectory() as tmp:
+        # Its own file, made on this thread before the prep workers open
+        # their connections, as `ingest frames`'s own connection does. With
+        # none, three workers created ./reels.db at once and raced on
+        # journal_mode = WAL ("database is locked"), dropping a reel about
+        # one fresh run in ten -- and from the live checkout they would have
+        # opened the real reels.db.
+        os.environ["REELS_DB"] = str(Path(tmp) / "r.db")
+        conn = db.connect()
+        try:
+            rows = [{"id": i, "shortcode": f"S{i}"} for i in range(5)]
+            cli.frames_todo = lambda *a, **k: rows
+            # reel 0 needs no model call; the rest do
+            cli.prepare_frames = lambda conn, row, model, force, archive=False: (
+                ("no-dishes", None) if row["id"] == 0 else (None, {"args": (row["shortcode"],)}))
+            asked = []
+            frames.pick_params = lambda sc, model=None, **kw: asked.append(kw) or {"model": "m", "sc": sc}
+            sent, stored = {}, []
+            def fake_run(reqs, kind, refs=None, **kw):
+                sent["n"], sent["kind"] = len(reqs), kind
+                ok = NS(stop_reason="end_turn", content=[NS(type="text", text='{"picks": []}')])
+                return {r["custom_id"]: ((None, "expired") if r["params"]["sc"] == "S3" else (ok, None))
+                        for r in reqs}
+            batch.run = fake_run
+            cli.store_frames = lambda conn, row, ctx, reply, model: stored.append(row["shortcode"]) or "done"
+            cli.FRAMES_BATCH_CHUNK = 10
+            cli.cmd_frames(conn, None, None, False, None)
+            assert sent == {"n": 4, "kind": "frames"}, sent
+            assert stored == ["S1", "S2", "S4"], stored
+            # batched requests ask for the hour-long cache on the shared prefix
+            assert asked and all(kw.get("cache_ttl") == "1h" for kw in asked), asked
+        finally:
+            conn.close()
+            cli.frames_todo, cli.prepare_frames, cli.store_frames, frames.pick_params, batch.run = saved
+            del os.environ["REELS_DB"]
 
 
 def test_poll_by_listing() -> None:
