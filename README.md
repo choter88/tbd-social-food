@@ -540,15 +540,20 @@ contradicts it:
   every place every night.
 - **A place with no city** is asked once (its `query` is kept, pinned or
   not) in the one metro all its reels were in: each reel's tag, else its
-  creator's home -- the metro they were discovered for (`creators.city`) or,
+  creator's home — the metro they were discovered for (`creators.city`) or,
   before discovery recorded one, where most of their resolved places are. A
-  reel we can't place, or reels in two metros, and it is not asked at all.
-  The geocoder is asked for the name in that metro, ten candidates deep, and
-  the answer is taken only when it is the only business by that name within
-  60 km; a chain's second branch keeps the place `AMBIGUOUS`. With its own
-  tag, that one business must be at the tagged spot, or there must be none
-  and the tag is the pin. `--metro-limit` (300) caps how many are asked per
-  run, most-reviewed first; the first run has about four thousand.
+  reel we can't place, or reels in two metros, and it is not asked at all;
+  nor is a chain's (a reel the extractor called `fast_food` or
+  `grocery_find`), since the geocoder lists a chain's branches under labels
+  of their own ("Checkers" for "Checkers & Rally's"). The geocoder is asked
+  for the name in that metro, ten candidates deep, and the answer is taken
+  only when it is the only business by that name within 60 km, and its name
+  is ours word for word: asked for "Aki Boulangerie" it offers "La
+  Boulangerie", and for "John Baker" a dentist. A chain's second branch
+  keeps the place `AMBIGUOUS`. With its own tag, that one business must be
+  at the tagged spot, or there must be none and the tag is the pin.
+  `--metro-limit` (300) caps how many are asked per run, most-reviewed
+  first; the first run has about four thousand.
 - **Such a pin is re-checked every run.** Its key has no city, so a reel
   posted later under the same name joins it from anywhere; once one comes
   from another metro, or from someone we can't place, the place goes back to
