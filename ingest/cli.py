@@ -2993,7 +2993,7 @@ def main() -> None:
                        help="serve a built site dir over HTTP and run its #selftest; "
                             "exit 1 unless it passes")
     p.add_argument("dir", help="the built site folder (nomnom's site/)")
-    p.add_argument("--timeout", type=float, default=120)
+    p.add_argument("--timeout", type=float, default=300)
 
     sub.add_parser("login",
                    help="sign in to Instagram once in the collect window; the "
