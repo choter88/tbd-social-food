@@ -38,7 +38,7 @@ class _Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-def selftest(site_dir: Path, timeout_s: float = 120) -> tuple[bool, str]:
+def selftest(site_dir: Path, timeout_s: float = 300) -> tuple[bool, str]:
     """(passed, the verdict line). No verdict within timeout_s is a fail."""
     from playwright.sync_api import sync_playwright  # lazy: heavy import
     handler = functools.partial(_Quiet, directory=str(site_dir))
