@@ -2,11 +2,12 @@
 
 The review page shows each place where Google's record (bought from Bright Data) and ours
 disagree: a city pin Google has an address for, a pin with nothing of its name nearby but one
-farther away, a doubtful name. Each choice is "theirs" (use Google's), "ours", "skip", or ""
-(undone). Only "theirs" changes anything here: the place's reels.db rows get Google's spot and
+farther away, a doubtful name. Each choice is "theirs" (use Google's), "ours", "multi" (the place
+has several locations, so no one branch's pin), "skip", or "" (undone). Only "theirs" changes
+anything here: the place's reels.db rows get Google's spot and
 address, precision 'poi', source 'brightdata:google_maps', and a query naming the snapshot and
 Google's place id. The phone, website and contact lookup made at the old pin are cleared, so
-`ingest contacts` looks again at the new one. "ours" and "skip" leave the row as it is.
+`ingest contacts` looks again at the new one. "ours", "multi" and "skip" leave the row as it is.
 
 Inputs:
   REVIEW     pin_review.jsonl from the Bright Data run: each row's kind, the app's place id,

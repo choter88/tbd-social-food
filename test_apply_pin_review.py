@@ -64,7 +64,8 @@ def setup(tmp):
     (dec / "b02.json").write_text(json.dumps({
         "far_same_name:komal-los-angeles": {"v": "theirs", "at": "2026-10-29T18:05:00Z"},
         "city_pin:sun-tea-la": {"v": "theirs", "at": "2026-10-29T18:06:00Z"},
-        "city_pin:not-in-index": {"v": "", "at": "2026-10-29T18:07:00Z"}}))
+        "city_pin:not-in-index": {"v": "", "at": "2026-10-29T18:07:00Z"},
+        "city_pin:in-n-out-los-angeles": {"v": "multi", "at": "2026-10-29T18:08:00Z"}}))
     return path, [str(Path(tmp, f)) for f in ("review.jsonl", "index.json", "decisions")]
 
 
@@ -93,7 +94,7 @@ def test_choices_take_the_latest() -> None:
         _, (_, _, dec) = setup(tmp)
         got = apr.choices(dec)
         assert got["far_same_name:komal-los-angeles"] == "theirs", got
-        assert got["city_pin:in-n-out-los-angeles"] == "ours" and got["city_pin:not-in-index"] == "", got
+        assert got["city_pin:in-n-out-los-angeles"] == "multi" and got["city_pin:not-in-index"] == "", got
 
 
 def test_dry_run_writes_nothing() -> None:
@@ -118,7 +119,7 @@ def test_apply_moves_only_the_chosen_and_restore_puts_them_back() -> None:
         assert komal["lat"] == 34.0459 and komal["flag"] is None, komal
         assert komal["tel"] is None and komal["web"] is None and komal["contacts_at"] is None, "the old pin's contacts go"
         assert sun["lat"] == 34.0165, "found through its reel: the index spells the city LA"
-        assert after["in n out|los angeles"] == before["in n out|los angeles"], "kept ours"
+        assert after["in n out|los angeles"] == before["in n out|los angeles"], "multiple locations: no one pin"
         assert len(json.load(open(backup))["rows"]) == 3
         run(path, "--restore", backup)
         assert rows(path) == before
