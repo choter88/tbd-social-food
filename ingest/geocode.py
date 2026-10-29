@@ -54,6 +54,10 @@ PRECISE_TYPES = {
     "StreetInt": "street",
     "StreetName": "street",
 }
+# A street with no building on it. Taken only when the query carried the
+# post's own street address: asked "Twice Matcha, Sacramento", ArcGIS answers
+# Match Ct, which is the name read as a street, not the restaurant.
+BARE_STREET_TYPES = {"StreetName", "StreetInt"}
 # ...and these are a centroid wearing a costume. A hit here is NOT a
 # resolution, however high it scores.
 CENTROID_TYPES = {
@@ -410,6 +414,9 @@ def resolve(name: str, location_text: str | None, city: str | None,
             best_seen = max(best_seen, float(cand.get("score") or 0))
             got = evaluate(cand, name)
             if not got:
+                continue
+            if ((cand.get("attributes") or {}).get("Addr_type") in BARE_STREET_TYPES
+                    and not (location_text and location_text in query)):
                 continue
             # The match must be in the city we asked about. A high score on
             # the right name in the wrong metro is still the wrong restaurant.
