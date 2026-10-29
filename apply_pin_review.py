@@ -7,7 +7,9 @@ has several locations, so no one branch's pin), "skip", or "" (undone). Only "th
 anything here: the place's reels.db rows get Google's spot and
 address, precision 'poi', source 'brightdata:google_maps', and a query naming the snapshot and
 Google's place id. The phone, website and contact lookup made at the old pin are cleared, so
-`ingest contacts` looks again at the new one. "ours", "multi" and "skip" leave the row as it is.
+`ingest contacts` looks again at the new one. A "theirs" that carries a `name` (the page's Misspelled: same
+place, our spelling wrong) also sets display_name, the spelling the site shows in place of ours. "ours", "multi"
+and "skip" leave the row as it is.
 
 Inputs:
   REVIEW     pin_review.jsonl from the Bright Data run: each row's kind, the app's place id,
@@ -37,8 +39,8 @@ from ingest import geocode
 SOURCE = "brightdata:google_maps"
 
 
-def choices(path: str) -> dict:
-    """{"<kind>:<place id>": verdict}, the latest choice for each place."""
+def latest(path: str) -> dict:
+    """{"<kind>:<place id>": choice}, the latest saved choice for each place."""
     p = Path(path)
     files = sorted(p.rglob("*.json")) if p.is_dir() else [p]
     latest = {}
@@ -48,7 +50,17 @@ def choices(path: str) -> dict:
         for key, c in body.items():
             if isinstance(c, dict) and (key not in latest or (c.get("at") or "") > (latest[key].get("at") or "")):
                 latest[key] = c
-    return {k: c.get("v") or "" for k, c in latest.items()}
+    return latest
+
+
+def choices(path: str) -> dict:
+    """{"<kind>:<place id>": verdict}, the latest choice for each place."""
+    return {k: c.get("v") or "" for k, c in latest(path).items()}
+
+
+def spellings(path: str) -> dict:
+    """{"<kind>:<place id>": the spelling Peter typed}, for the places he marked misspelled."""
+    return {k: c["name"].strip() for k, c in latest(path).items() if (c.get("name") or "").strip() and c.get("v") == "theirs"}
 
 
 def accepted(review: str, chosen: dict) -> list:
@@ -123,10 +135,10 @@ def main() -> None:
     if a.apply and not a.backup:
         ap.error("--apply needs --backup FILE: every row it changes is saved there first")
 
-    chosen = choices(a.decisions)
+    chosen, spelled = choices(a.decisions), spellings(a.decisions)
     data = json.load(open(a.index))
     index = {p["id"]: p for p in (data if isinstance(data, list) else data.values())}
-    rows = accepted(a.review, chosen)
+    rows = [dict(r, spelling=spelled.get(f"{r['kind']}:{r['id']}")) for r in accepted(a.review, chosen)]
     tally = {}
     for v in chosen.values():
         tally[v or "undone"] = tally.get(v or "undone", 0) + 1
@@ -141,7 +153,7 @@ def main() -> None:
         old = ro.execute("SELECT lat, lon, street_address FROM places WHERE place_key = ?", (key,)).fetchone()
         was = f"{old['lat']:.5f},{old['lon']:.5f}" if old["lat"] is not None else "no pin"
         print(f"  {r['kind']:<14} {key:<45} {was:<22} -> {r['theirs']['lat']:.5f},{r['theirs']['lon']:.5f}  "
-              f"{r['theirs'].get('addr') or ''}")
+              f"{r['theirs'].get('addr') or ''}" + (f"  named {r['spelling']!r}" if r.get('spelling') else ''))
     for r in missing:
         print(f"  no row        {r['id']}")
     for key in shared:
@@ -164,10 +176,11 @@ def main() -> None:
             conn.execute(
                 """UPDATE places SET lat = ?, lon = ?, street_address = ?, precision = 'poi', source = ?,
                           match_score = NULL, flag = NULL, query = ?, resolved_at = ?,
-                          tel = NULL, web = NULL, contact_name = NULL, contacts_at = NULL
+                          tel = NULL, web = NULL, contact_name = NULL, contacts_at = NULL,
+                          display_name = COALESCE(?, display_name)
                     WHERE place_key = ?""",
                 (float(t["lat"]), float(t["lon"]), t.get("addr"), SOURCE,
-                 f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now, key))
+                 f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now, r.get("spelling"), key))
     print(f"\nwrote {len(keys)} rows; the old rows are in {a.backup}. "
           f"Undo: python apply_pin_review.py {a.db} --restore {a.backup}")
 

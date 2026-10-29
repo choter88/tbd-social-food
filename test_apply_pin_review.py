@@ -150,6 +150,17 @@ def test_a_row_two_places_share_is_left_alone() -> None:
         assert rows(path)["kfc|"] == before, "two branches, one row: neither branch's spot is written"
 
 
+def test_a_misspelled_name_is_corrected() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path, args = setup(tmp)
+        Path(args[2], "b04.json").write_text(json.dumps({
+            "city_pin:lille-bakery-seattle": {"v": "theirs", "name": "Lille Bakery & Cafe", "at": "2026-10-29T19:30:00Z"}}))
+        run(path, *args, "--apply", "--backup", os.path.join(tmp, "b.json"))
+        got = rows(path)
+        assert got["lille bakery|seattle"]["display_name"] == "Lille Bakery & Cafe", got["lille bakery|seattle"]
+        assert got["komal|los angeles"]["display_name"] is None, "no spelling, no change"
+
+
 def test_apply_needs_a_backup() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path, args = setup(tmp)
