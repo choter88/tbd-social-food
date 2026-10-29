@@ -97,6 +97,10 @@ def connect() -> sqlite3.Connection:
         # is `ingest slim-metadata`'s job, in batches, not every connect's.
         for col, decl in META_COLUMNS:
             _add_column(conn, "posts", col, decl)
+    if 0 < version < 17 and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'places'").fetchone():
+        # v17: who set a place's display name ('review': the pin review). The same way, idempotent.
+        _add_column(conn, "places", "name_source", "TEXT")
     if version == 0:
         conn.executescript(SCHEMA.read_text())
     elif version in (1, 2, 3, 4, 5):
@@ -145,8 +149,8 @@ def connect() -> sqlite3.Connection:
     elif version == 14:
         # v15 adds the embeds table; CREATE TABLE IF NOT EXISTS covers it.
         conn.executescript(SCHEMA.read_text())
-    elif version == 15:
-        # v16, the promoted metadata fields: their columns are added above.
+    elif version in (15, 16):
+        # v16, the promoted metadata fields, and v17, places.name_source: their columns are added above.
         conn.executescript(SCHEMA.read_text())
     elif version == 8:
         # v9 adds the creators table; CREATE TABLE IF NOT EXISTS covers it.

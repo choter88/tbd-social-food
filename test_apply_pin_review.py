@@ -158,7 +158,17 @@ def test_a_misspelled_name_is_corrected() -> None:
         run(path, *args, "--apply", "--backup", os.path.join(tmp, "b.json"))
         got = rows(path)
         assert got["lille bakery|seattle"]["display_name"] == "Lille Bakery & Cafe", got["lille bakery|seattle"]
+        assert got["lille bakery|seattle"]["name_source"] == "review", got["lille bakery|seattle"]
         assert got["komal|los angeles"]["display_name"] is None, "no spelling, no change"
+        assert got["komal|los angeles"]["name_source"] is None
+        from ingest import cli
+        conn = db.connect()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            cli.cmd_export_places(conn)
+        lines = [l.split("\t") for l in out.getvalue().splitlines()]
+        col = lines[0].index("name_by")
+        assert [l[col] for l in lines[1:] if l[0] == "lille bakery"] == ["review"], "export-places says the name was reviewed"
 
 
 def test_a_typed_address_is_looked_up_and_pinned() -> None:

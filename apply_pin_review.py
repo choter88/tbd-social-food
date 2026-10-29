@@ -8,7 +8,7 @@ anything here: the place's reels.db rows get Google's spot and
 address, precision 'poi', source 'brightdata:google_maps', and a query naming the snapshot and
 Google's place id. The phone, website and contact lookup made at the old pin are cleared, so
 `ingest contacts` looks again at the new one. A "theirs" that carries a `name` (the page's Misspelled: same
-place, our spelling wrong) also sets display_name, the spelling the site shows in place of ours. "addr" (the
+place, our spelling wrong) also sets display_name and name_source 'review', so the site shows that spelling. "addr" (the
 page's Correct address: ours and Google's both wrong) carries the address Peter typed: it is looked up with
 ArcGIS, as `ingest geocode` does, and only a building, a street address or a named business there is taken; the
 row gets that spot, the typed address, source 'review'. An address the lookup can't place is listed and skipped.
@@ -33,11 +33,12 @@ run opens it read-only.
 """
 import argparse
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
 
-from ingest import geocode
+from ingest import db, geocode
 
 SOURCE = "brightdata:google_maps"
 REVIEW_SOURCE = "review"
@@ -212,8 +213,8 @@ def main() -> None:
         print("\ndry run: nothing written. Add --apply --backup FILE to write these rows.")
         return
 
-    conn = sqlite3.connect(a.db)
-    conn.row_factory = sqlite3.Row
+    os.environ["REELS_DB"] = a.db
+    conn = db.connect()                 # brings an older file up to the schema the write needs (name_source, v17)
     keys = list(dict.fromkeys(k for _, k in changes))
     saved = [dict(conn.execute("SELECT * FROM places WHERE place_key = ?", (k,)).fetchone()) for k in keys]
     with open(a.backup, "w") as f:
@@ -226,11 +227,12 @@ def main() -> None:
                 """UPDATE places SET lat = ?, lon = ?, street_address = ?, precision = ?, source = ?,
                           match_score = ?, flag = NULL, query = ?, resolved_at = ?,
                           tel = NULL, web = NULL, contact_name = NULL, contacts_at = NULL,
-                          display_name = COALESCE(?, display_name)
+                          display_name = COALESCE(?, display_name),
+                          name_source = CASE WHEN ? IS NULL THEN name_source ELSE 'review' END
                     WHERE place_key = ?""",
                 (float(t["lat"]), float(t["lon"]), t.get("addr"), r.get("precision", "poi"), r.get("source", SOURCE),
                  r.get("score"), r.get("query") or f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now,
-                 r.get("spelling"), key))
+                 r.get("spelling"), r.get("spelling"), key))
     print(f"\nwrote {len(keys)} rows; the old rows are in {a.backup}. "
           f"Undo: python apply_pin_review.py {a.db} --restore {a.backup}")
 
