@@ -48,6 +48,30 @@ FAR_KM = 60   # Google's answer this far from where the app has the place is ano
 PLUS_CODE = re.compile(r"^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}\b[\s,]*")
 
 
+US_TOWN = re.compile(r",\s*([^,]+?),\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?,\s*(?:United States|USA)\s*$")
+
+
+def town_in(addr):
+    """The town of a US address in Google's form ("..., Venice, CA 90292, United States" -> "Venice"), or None."""
+    m = US_TOWN.search(addr or "")
+    return m.group(1).strip() if m else None
+
+
+MOVED_FAR_KM = 500
+
+
+def city_for(row, lat, lon, addr):
+    """The row's city once it takes Google's spot and address. A city that came with an old pin far away belongs
+    to that wrong place (Venice, CA rows once pinned in Italy kept "Venezia"): Google's town replaces it, when
+    the old city is not in Google's address. Otherwise the city stays, since the export matches rows to posts by it
+    (a row labelled "Arizona" answers posts that say Arizona)."""
+    old, town = row["city"], town_in(addr)
+    far = row["lat"] is not None and geocode.km(row["lat"], row["lon"], lat, lon) > MOVED_FAR_KM
+    if far and town and geocode.normalize(old or "") not in geocode.normalize(addr):
+        return town
+    return old
+
+
 def clean_addr(addr):
     """Google's address without a leading Plus Code ("WG6P+QP, 10347 Magnolia Ave, ..." -> "10347 Magnolia Ave, ...")."""
     return PLUS_CODE.sub("", addr or "") or None
@@ -238,12 +262,14 @@ def main() -> None:
                 """UPDATE places SET lat = ?, lon = ?, street_address = ?, precision = ?, source = ?,
                           match_score = ?, flag = NULL, query = ?, resolved_at = ?,
                           tel = NULL, web = NULL, contact_name = NULL, contacts_at = NULL,
-                          display_name = COALESCE(?, display_name),
+                          display_name = COALESCE(?, display_name), city = ?,
                           name_source = CASE WHEN ? IS NULL THEN name_source ELSE 'review' END
                     WHERE place_key = ?""",
                 (float(t["lat"]), float(t["lon"]), clean_addr(t.get("addr")), r.get("precision", "poi"), r.get("source", SOURCE),
                  r.get("score"), r.get("query") or f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now,
-                 r.get("spelling"), r.get("spelling"), key))
+                 r.get("spelling"), city_for(conn.execute("SELECT city, lat, lon FROM places WHERE place_key = ?", (key,)).fetchone(),
+                                            float(t["lat"]), float(t["lon"]), clean_addr(t.get("addr"))),
+                 r.get("spelling"), key))
     print(f"\nwrote {len(keys)} rows; the old rows are in {a.backup}. "
           f"Undo: python apply_pin_review.py {a.db} --restore {a.backup}")
 

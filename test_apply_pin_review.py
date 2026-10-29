@@ -215,6 +215,16 @@ def test_a_far_branch_is_not_taken_and_plus_codes_go() -> None:
         assert rows(path)["lille bakery|seattle"] == before
 
 
+def test_the_city_follows_googles_address() -> None:
+    italy = {"city": "Venezia", "lat": 45.44, "lon": 12.33}
+    assert apr.city_for(italy, 33.99, -118.47, "23 Windward Ave, Venice, CA 90291, United States") == "Venice"
+    near = {"city": "Arizona", "lat": 33.42, "lon": -111.94}
+    assert apr.city_for(near, 33.41, -111.92, "1310 E Broadway Rd #103, Tempe, AZ 85282, United States") == "Arizona", \
+        "a city the posts use stays: the export matches rows to posts by it"
+    unpinned = {"city": "Venezia", "lat": None, "lon": None}
+    assert apr.city_for(unpinned, 33.99, -118.47, "23 Windward Ave, Venice, CA 90291, United States") == "Venezia"
+
+
 def test_apply_needs_a_backup() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path, args = setup(tmp)
