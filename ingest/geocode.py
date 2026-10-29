@@ -21,6 +21,7 @@ sequential. Every place is committed the moment it resolves, so a killed run
 loses at most the one in flight.
 """
 
+import difflib
 import json
 import math
 import re
@@ -87,12 +88,41 @@ def tokens(s: str) -> set[str]:
     return {t for t in normalize(s).split() if len(t) > 2 and t not in STOP}
 
 
+# Two names spelled differently are one when, run together without their
+# STOP words, one starts the other or they nearly match: at least JOINED_MIN
+# letters each, and this similar by difflib's ratio. Below JOINED_LONG letters
+# one letter more or less still agrees ("Eggbred", "Pachamama") but one letter
+# changed does not ("Massara" is not "Massawa"), so the bar is higher there.
+JOINED_MIN, JOINED_LONG = 6, 10
+JOINED_RATIO, JOINED_RATIO_SHORT = 0.85, 0.9
+
+
+def _joined(s: str) -> str:
+    """A name's words run together in order, STOP words left out: "Bo.re.kas"
+    and "Borekas" are both "borekas", "I Shanghai" is "ishanghai"."""
+    return "".join(w for w in normalize(s).split() if w not in STOP)
+
+
+def spelled_alike(ours: str, theirs: str) -> bool:
+    """One name run together at the start of the other ("Ishanghai", "I
+    Shanghai Delight"), or two spellings of it ("Taqueria El Pasorcito",
+    "Taqueria El Pastorcito"). Inside the other is not enough: "The Nuttery"
+    is not "Donuttery". Under JOINED_MIN letters it never agrees: "Vito's"
+    and "Tito's" are two restaurants."""
+    short, long_ = sorted((_joined(ours), _joined(theirs)), key=len)
+    if len(short) < JOINED_MIN:
+        return False
+    need = JOINED_RATIO if len(short) >= JOINED_LONG else JOINED_RATIO_SHORT
+    return long_.startswith(short) or difflib.SequenceMatcher(None, short, long_).ratio() >= need
+
+
 def names_agree(ours: str, theirs: str) -> bool:
-    """Do two names share a distinctive word? Empty either side = can't tell."""
+    """Do two names share a distinctive word, or are they spelled alike?
+    Empty either side = can't tell."""
     a, b = tokens(ours), tokens(theirs)
     if not a or not b:
         return True          # nothing to contradict; let the score decide
-    return bool(a & b)
+    return bool(a & b) or spelled_alike(ours, theirs)
 
 
 def km(a_lat, a_lon, b_lat, b_lon) -> float:
@@ -467,7 +497,8 @@ def same_name(ours: str, theirs: str, native: str | None = None, exact: bool = F
     one name's distinctive words must be in the other ("Baekjeong" is
     "Baekjeong Lynnwood"; "Crab N Spice" is not "Crab N Grab"), or the two
     are one string but for spaces ("Pas Joli", "Pasjoli"), or our name in its
-    own script is inside theirs ("豊田屋" in "あんこう鍋・白子鍋 豊田屋").
+    own script is inside theirs ("豊田屋" in "あんこう鍋・白子鍋 豊田屋"), or
+    they are spelled alike (spelled_alike: "Ishanghai", "I Shanghai Delight").
 
     That fits a tag, which the creator chose for this reel. A geocoder's
     search hit has no such claim -- asked for "Aki Boulangerie" it offers "La
@@ -484,7 +515,7 @@ def same_name(ours: str, theirs: str, native: str | None = None, exact: bool = F
     mine, other = _words(ours), _words(theirs)
     if exact:
         return bool(mine) and mine == other
-    return bool(mine and other and (mine <= other or other <= mine))
+    return bool(mine and other and (mine <= other or other <= mine)) or spelled_alike(ours, theirs)
 
 
 def _branch_of(ours: str, theirs: str, native: str | None = None) -> bool:
