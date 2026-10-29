@@ -520,6 +520,41 @@ def test_ingest_geocode_rescues_and_takes_back(asked) -> None:
         assert asked.asked == ["Bestia"] and row("bestia|") == bestia
 
 
+
+def test_a_moved_pin_drops_the_contacts_found_at_the_old_one() -> None:
+    # Contacts are looked up once (places_for_contacts wants contacts_at
+    # empty), by the pin. A place re-geocoded somewhere else kept the phone
+    # and website OSM had for whatever stood at its old, wrong spot.
+    with tempfile.TemporaryDirectory() as tmp:
+        os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
+        conn = db.connect()
+        at = "2026-10-29T00:00:00Z"
+        found = {"tel": "+15551234567", "web": "https://example.com/", "matched": "Somewhere Else"}
+
+        def pinned(key, lat, lon):
+            db.save_place(conn, key, key, "Los Angeles", {"lat": lat, "lon": lon, "precision": "poi",
+                          "source": "arcgis", "street_address": "1 Main St, Los Angeles"}, at)
+            db.save_contacts(conn, key, found, at)
+
+        def contacts(key):
+            return tuple(conn.execute("SELECT tel, web, contact_name, contacts_at FROM places WHERE place_key = ?",
+                                      (key,)).fetchone())
+
+        kept = ("+15551234567", "https://example.com/", "Somewhere Else", at)
+        none = (None, None, None, None)
+        pinned("moved", 34.0500, -118.2500)
+        db.save_place(conn, "moved", "moved", "Los Angeles", {"lat": 34.0700, "lon": -118.2500, "precision": "poi",
+                      "source": "arcgis", "street_address": "9 Far St, Los Angeles"}, at)   # 2.2 km north
+        assert contacts("moved") == none, contacts("moved")
+        pinned("same spot", 34.0500, -118.2500)
+        db.save_place(conn, "same spot", "same spot", "Los Angeles", {"lat": 34.0505, "lon": -118.2502,
+                      "precision": "rooftop", "source": "arcgis", "street_address": "1 Main St, Los Angeles"}, at)
+        assert contacts("same spot") == kept, "a pin that stays within MOVED_KM keeps its contacts"
+        pinned("unpinned", 34.0500, -118.2500)
+        db.save_place(conn, "unpinned", "unpinned", "Los Angeles", {"flag": "AMBIGUOUS", "precision": "none"}, at)
+        assert contacts("unpinned") == none, contacts("unpinned")
+        conn.close()
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_"):
