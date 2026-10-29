@@ -1893,18 +1893,19 @@ def cmd_export_places(conn) -> None:
     NAME ONLY, not our name+city, because that is what their resolve() looks
     up -- which means two same-named restaurants in different cities collide,
     exactly as they do in their existing files. tel/web are appended as extra
-    columns; a DictReader ignores what it doesn't ask for.
+    columns; a DictReader ignores what it doesn't ask for. name_by is 'review' when
+    resolved_name is a spelling Peter corrected in the pin review (export_db.py trusts it).
     """
     rows = conn.execute(
         """SELECT place_key, name, display_name, street_address, city, lat, lon,
-                  match_score, flag, tel, web
+                  match_score, flag, tel, web, name_source
              FROM places ORDER BY place_key""").fetchall()
     if not rows:
         print("no places yet — run `ingest geocode` first", file=sys.stderr)
         return
     out = csv.writer(sys.stdout, delimiter="\t", lineterminator="\n")
     out.writerow(["key", "resolved_name", "street_address", "city", "lat", "lon",
-                  "score", "note", "tel", "web"])
+                  "score", "note", "tel", "web", "name_by"])
     for r in rows:
         # their key is the normalized name alone; ours is "name|city"
         key = (r["place_key"] or "").split("|")[0]
@@ -1913,7 +1914,7 @@ def cmd_export_places(conn) -> None:
             r["city"] or "", r["lat"] if r["lat"] is not None else "",
             r["lon"] if r["lon"] is not None else "",
             f"{r['match_score']:.2f}" if r["match_score"] is not None else "",
-            r["flag"] or "", r["tel"] or "", r["web"] or "",
+            r["flag"] or "", r["tel"] or "", r["web"] or "", r["name_source"] or "",
         ])
     got = sum(1 for r in rows if r["lat"] is not None)
     print(f"{len(rows)} places, {got} with coordinates", file=sys.stderr)

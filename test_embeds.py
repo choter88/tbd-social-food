@@ -46,13 +46,13 @@ def test_classify_embed() -> None:
 def test_a_fresh_file_and_a_v14_file_have_the_table() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         conn = _db(tmp)
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         conn.execute("DROP TABLE embeds")
         conn.execute("PRAGMA user_version = 14")
         conn.commit()
         conn.close()
         conn = db.connect()
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         assert conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'embeds'").fetchone()
         try:
@@ -88,7 +88,7 @@ def test_a_migration_that_stops_partway_is_not_stamped_current() -> None:
         finally:
             raw.close()
         conn = db.connect()     # and a retry completes it
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         assert conn.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'embeds'").fetchone()
 

@@ -74,6 +74,9 @@
 --     it to find a handle. Those parts are no longer stored (db.slim_meta);
 --     `ingest slim-metadata` brings older rows in line. Additive (ALTER
 --     TABLE).
+-- v17: places.name_source — 'review' when the pin review (apply_pin_review.py)
+--     set display_name to a spelling Peter corrected, so the site's export
+--     shows it even where it reads nothing like ours. Additive (ALTER TABLE).
 
 CREATE TABLE IF NOT EXISTS posts (
     id                INTEGER PRIMARY KEY,
@@ -224,7 +227,8 @@ CREATE TABLE IF NOT EXISTS places (
     web             TEXT,
     contact_name    TEXT,              -- OSM's name for whatever it matched, to audit the guard
     resolved_at     TEXT,
-    contacts_at     TEXT
+    contacts_at     TEXT,
+    name_source     TEXT               -- 'review': display_name is Peter's corrected spelling (v17)
 );
 
 -- ── frames ──────────────────────────────────────────────────────────
@@ -297,4 +301,4 @@ CREATE TABLE IF NOT EXISTS embeds (
 );
 
 -- Last on purpose: a migration stopped partway must not already read as v16.
-PRAGMA user_version = 16;
+PRAGMA user_version = 17;
