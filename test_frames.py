@@ -22,7 +22,7 @@ def test_schema() -> None:
         tables = {r[0] for r in conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         assert {"dish_frames", "post_frames"} <= tables, tables
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         # frames_todo asks latest_items and frame_state once per reel; on
         # 30k reels without these each one was a table scan
         idx = {r[0] for r in conn.execute(
@@ -46,7 +46,7 @@ def test_schema() -> None:
         assert conn.execute("SELECT COUNT(*) FROM posts").fetchone()[0] == 1
         cols = {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
         assert "segments" in cols, cols
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         conn.close()
 
 

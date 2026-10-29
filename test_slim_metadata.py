@@ -127,7 +127,7 @@ def test_meta_fields_promote_handle_name_and_location() -> None:
 def test_v16_migration_adds_columns_and_fills_nothing() -> None:
     with temp_db() as (conn, path):
         assert set(COLUMNS) <= {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
         old_row(conn, reel())
         conn.close()
         for older in (15, 14):                         # v15 is the embeds table
@@ -142,7 +142,7 @@ def test_v16_migration_adds_columns_and_fills_nothing() -> None:
             for _ in range(2):                         # and a second open is a no-op
                 conn = db.connect()
                 assert set(COLUMNS) <= {r[1] for r in conn.execute("PRAGMA table_info(posts)")}
-                assert conn.execute("PRAGMA user_version").fetchone()[0] == 16
+                assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
                 assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'embeds'").fetchone()
                 r = conn.execute("SELECT * FROM posts").fetchone()
                 # parsing every blob is slim-metadata's job, not every connect's
