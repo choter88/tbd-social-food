@@ -15,6 +15,9 @@ import os
 import tempfile
 from pathlib import Path
 
+import sys
+
+import fix_street_rows
 from ingest import cli, db, geocode
 
 FIXTURE = json.loads((Path(__file__).parent / "test_fixtures" / "arcgis_anchor_context.json").read_text())
@@ -143,6 +146,73 @@ def test_a_street_address_with_a_zip_beats_the_anchor(asked) -> None:
         assert got.get("lat") is None, got
     finally:
         geocode.city_anchor = real
+
+
+def street(addr, at, score=90.0, kind="StreetName"):
+    """One ArcGIS candidate for a street, not a building: a StreetName has no house number."""
+    return {"score": score, "location": {"x": at[1], "y": at[0]},
+            "attributes": {"Addr_type": kind, "Match_addr": addr, "Place_addr": addr,
+                           "City": addr.split(",")[1].strip()}}
+
+
+def test_a_street_named_like_the_place_is_no_pin() -> None:
+    # Asked "Twice Matcha, Sacramento", ArcGIS answered with Match Ct, a street
+    # in Sacramento, and the place was pinned on it as a street match. The
+    # same for Kalbi Social Club on Social Ct and Komal on Komar Dr (asked in
+    # Los Angeles; the restaurant is downtown, the street in Tarzana). A street
+    # we did not ask about is the name read as a street, not the restaurant.
+    answers = {"Twice Matcha, Sacramento": [street("Match Ct, Sacramento, California, 95829", (38.4536, -121.3024))],
+               "Kalbi Social Club, Irvine": [street("Social Ct, Irvine, California, 92697", (33.6461, -117.8427))],
+               "Komal, Los Angeles": [street("Komar Dr, Tarzana, California, 91356", (34.1622, -118.5516))],
+               "Pho 85, 5815 Cottle Road, San Jose, CA": [street("Cottle Rd, San Jose, California, 95123", (37.2516, -121.8037))]}
+    real_arcgis, real_anchor = geocode.arcgis, geocode.city_anchor
+    geocode.arcgis = lambda query, timeout=25, country=None: answers.get(query, [])
+    geocode.city_anchor = lambda city, cache, location_text=None, hint=None: None
+    try:
+        for name, city in (("Twice Matcha", "Sacramento"), ("Kalbi Social Club", "Irvine"), ("Komal", "Los Angeles")):
+            got = geocode.resolve(name, None, city, sleep=0)
+            assert got.get("lat") is None and got["flag"] == "LOW_SCORE", (name, got)
+        # a street the post itself gave is still a street match: we asked for it
+        got = geocode.resolve("Pho 85", "5815 Cottle Road, San Jose, CA", "San Jose", sleep=0)
+        assert got.get("lat") is not None and got["precision"] == "street", got
+    finally:
+        geocode.arcgis, geocode.city_anchor = real_arcgis, real_anchor
+
+
+def test_fix_street_rows_resets_only_the_name_read_as_a_street() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
+        conn = db.connect()
+        at = "2026-10-29T00:00:00Z"
+        for key, name, city, got in (
+                ("twice matcha|sacramento", "Twice Matcha", "Sacramento",
+                 {"street_address": "Match Ct, Sacramento, California, 95829", "query": "Twice Matcha, Sacramento"}),
+                ("pho 85|san jose", "Pho 85", "San Jose",   # the post's own street, asked for
+                 {"street_address": "Cottle Rd, San Jose, California, 95123",
+                  "query": "Pho 85, 5815 Cottle Road, San Jose, CA"}),
+                ("levain|venice", "Levain", "Venice",       # a building on the street
+                 {"street_address": "1661 Abbot Kinney Blvd, Venice, California, 90291", "query": "Levain, Venice"})):
+            db.save_place(conn, key, name, city, dict(got, lat=34.0, lon=-118.0, precision="street", source="arcgis"), at)
+        db.save_place(conn, "bestia|los angeles", "Bestia", "Los Angeles",
+                      {"street_address": "Bestia, Los Angeles", "query": "Bestia, Los Angeles", "lat": 34.03,
+                       "lon": -118.23, "precision": "poi", "source": "arcgis"}, at)
+        conn.row_factory = __import__("sqlite3").Row
+        assert [r["place_key"] for r in fix_street_rows.bare_street_rows(conn)] == ["twice matcha|sacramento"]
+        conn.close()
+        backup, argv = os.path.join(tmp, "b.json"), sys.argv
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                sys.argv = ["fix_street_rows.py", path, "--apply", "--backup", backup]
+                fix_street_rows.main()
+                conn = db.connect()
+                twice = conn.execute("SELECT lat, precision, query FROM places WHERE place_key = 'twice matcha|sacramento'").fetchone()
+                assert tuple(twice) == (None, None, None), tuple(twice)
+                sys.argv = ["fix_street_rows.py", path, "--restore", backup]
+                fix_street_rows.main()
+        finally:
+            sys.argv = argv
+        twice = conn.execute("SELECT lat, precision FROM places WHERE place_key = 'twice matcha|sacramento'").fetchone()
+        assert tuple(twice) == (34.0, "street"), tuple(twice)
 
 
 # ── rescue ────────────────────────────────────────────────────────────────
