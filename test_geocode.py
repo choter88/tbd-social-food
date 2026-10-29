@@ -242,6 +242,30 @@ def test_same_name() -> None:
     assert s("It's Raw Poke", "It's Raw Poke Shop", exact=True) and s("Wasabi at City Walk", "Wasabi at CityWalk", exact=True)
 
 
+
+def test_a_name_run_together_or_misspelled_agrees() -> None:
+    # Real pairs from matching the index against Google Maps records: the
+    # same restaurant, but no whole word in common, so names_agree flagged
+    # NAME_DIFFERS and same_name refused the tag.
+    agree, s = geocode.names_agree, geocode.same_name
+    for ours, theirs in (("Bo.re.kas", "Borekas Sephardic Pastries"),
+                         ("Ishanghai", "I Shanghai Delight"),
+                         ("Taqueria El Pasorcito", "Taqueria El Pastorcito")):
+        assert agree(ours, theirs) and agree(theirs, ours), (ours, theirs)
+        assert s(ours, theirs) and s(theirs, ours), (ours, theirs)
+    # one letter changed in a short name is two restaurants, and a name
+    # inside another is not it...
+    assert not agree("Vito's Tacos", "Tito's Tacos") and not s("Vito's Tacos", "Tito's Tacos")
+    assert not agree("Massara", "Massawa") and agree("Egg Bread", "Eggbred")
+    assert not agree("Donuttery", "The Nuttery") and not s("Donuttery", "The Nuttery")
+    # ...words like Pizza and Market prove nothing, run together or not...
+    assert not agree("Joe's Market Place", "Central Market") and not s("Joe's Market Place", "Central Market")
+    assert not agree("Golden Pizza", "Pizza Hut Express") and not s("Pizza", "Pizza Hut Express")
+    assert not agree("Melewa", "Mei Lai Wah"), "a garble stays NAME_DIFFERS, for review"
+    # ...and a geocoder's hit is still held to the same words exactly
+    assert not s("Ishanghai", "I Shanghai Delight", exact=True)
+    assert not s("Taqueria El Pasorcito", "Taqueria El Pastorcito", exact=True)
+
 def test_ig_tag() -> None:
     t = geocode.ig_tag('{"pk": 214063824, "lat": 34.1467, "lng": -118.1488, "name": "Pasadena, California"}')
     assert t == {"pk": "214063824", "name": "Pasadena, California", "lat": 34.1467, "lon": -118.1488}
