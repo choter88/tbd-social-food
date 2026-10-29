@@ -34,6 +34,7 @@ run opens it read-only.
 import argparse
 import json
 import os
+import re
 import sqlite3
 import time
 from pathlib import Path
@@ -43,6 +44,13 @@ from ingest import db, geocode
 SOURCE = "brightdata:google_maps"
 REVIEW_SOURCE = "review"
 PLACED_TYPES = ("POI", "PointAddress", "StreetAddress")   # a building or a business, never a bare street
+FAR_KM = 60   # Google's answer this far from where the app has the place is another branch (a chain's shared phone)
+PLUS_CODE = re.compile(r"^[23456789CFGHJMPQRVWX]{4,8}\+[23456789CFGHJMPQRVWX]{2,3}\b[\s,]*")
+
+
+def clean_addr(addr):
+    """Google's address without a leading Plus Code ("WG6P+QP, 10347 Magnolia Ave, ..." -> "10347 Magnolia Ave, ...")."""
+    return PLUS_CODE.sub("", addr or "") or None
 
 
 def latest(path: str) -> dict:
@@ -144,6 +152,9 @@ def plan(conn, rows: list, index: dict) -> tuple:
     for r in rows:
         place = index.get(r["id"])
         keys = keys_for(conn, place) if place and r["theirs"].get("lat") is not None else []
+        if keys and r.get("source") != REVIEW_SOURCE and place.get("lat") is not None and geocode.km(
+                place["lat"], place["lon"], float(r["theirs"]["lat"]), float(r["theirs"]["lon"])) > FAR_KM:
+            keys = []          # another branch, far from where the app has it: not this place's spot
         if not keys:
             missing.append(r)
         out += [(r, k) for k in keys]
@@ -230,7 +241,7 @@ def main() -> None:
                           display_name = COALESCE(?, display_name),
                           name_source = CASE WHEN ? IS NULL THEN name_source ELSE 'review' END
                     WHERE place_key = ?""",
-                (float(t["lat"]), float(t["lon"]), t.get("addr"), r.get("precision", "poi"), r.get("source", SOURCE),
+                (float(t["lat"]), float(t["lon"]), clean_addr(t.get("addr")), r.get("precision", "poi"), r.get("source", SOURCE),
                  r.get("score"), r.get("query") or f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now,
                  r.get("spelling"), r.get("spelling"), key))
     print(f"\nwrote {len(keys)} rows; the old rows are in {a.backup}. "

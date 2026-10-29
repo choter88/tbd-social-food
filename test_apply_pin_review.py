@@ -44,10 +44,10 @@ def setup(tmp):
     db.save_place(conn, "sun tea|montebello", "Sun Tea", "Montebello", {"flag": "NOT_FOUND", "precision": "none"}, AT)
     add_reel(conn, "SC1", "Sun Tea", "Montebello")
     conn.close()
-    index = [{"id": "lille-bakery-seattle", "name": "Lille Bakery", "city": "Seattle", "clips": []},
-             {"id": "komal-los-angeles", "name": "Komal", "city": "Los Angeles", "clips": []},
-             {"id": "in-n-out-los-angeles", "name": "In-N-Out", "city": "Los Angeles", "clips": []},
-             {"id": "sun-tea-la", "name": "Sun Tea", "city": "LA", "clips": [{"sc": "SC1"}]}]
+    index = [{"id": "lille-bakery-seattle", "name": "Lille Bakery", "city": "Seattle", "clips": [], "lat": 47.61, "lon": -122.33},
+             {"id": "komal-los-angeles", "name": "Komal", "city": "Los Angeles", "clips": [], "lat": 34.16, "lon": -118.55},
+             {"id": "in-n-out-los-angeles", "name": "In-N-Out", "city": "Los Angeles", "clips": [], "lat": 34.05, "lon": -118.25},
+             {"id": "sun-tea-la", "name": "Sun Tea", "city": "LA", "clips": [{"sc": "SC1"}], "lat": 34.02, "lon": -118.11}]
     rows = [review_row("city_pin", "lille-bakery-seattle", 47.6681, -122.3866, "7708 Seaview Ave NW, Seattle, WA 98117, United States"),
             review_row("far_same_name", "komal-los-angeles", 34.0459, -118.2559, "1000 S Grand Ave, Los Angeles, CA 90015, United States"),
             review_row("city_pin", "in-n-out-los-angeles", 34.0983, -118.3417, "7009 Sunset Blvd, Hollywood, CA 90028, United States"),
@@ -195,6 +195,24 @@ def test_a_typed_address_is_looked_up_and_pinned() -> None:
             assert rows(path)["lille bakery|seattle"]["lat"] is None
     finally:
         geocode.arcgis, apr.time.sleep = real, nap
+
+
+def test_a_far_branch_is_not_taken_and_plus_codes_go() -> None:
+    assert apr.clean_addr("WG6P+QP, 10347 Magnolia Ave, Riverside, CA") == "10347 Magnolia Ave, Riverside, CA"
+    assert apr.clean_addr("PGQX+J5V CRC Tower, Witthayu Rd, Bangkok") == "CRC Tower, Witthayu Rd, Bangkok"
+    assert apr.clean_addr("1 Main St, Seattle") == "1 Main St, Seattle"
+    with tempfile.TemporaryDirectory() as tmp:
+        path, args = setup(tmp)
+        index = json.loads(Path(args[1]).read_text())
+        for p in index:
+            p.update(lat=47.61, lon=-122.33) if p["id"] == "lille-bakery-seattle" else p.update(lat=34.05, lon=-118.25)
+        index[0]["lat"], index[0]["lon"] = 40.7, -74.0      # the app has Lille Bakery in New York: Google's Seattle spot is far
+        Path(args[1]).write_text(json.dumps(index))
+        before = rows(path)["lille bakery|seattle"]
+        out = run(path, *args)
+        assert "no row        lille-bakery-seattle" in out, out
+        run(path, *args, "--apply", "--backup", os.path.join(tmp, "b.json"))
+        assert rows(path)["lille bakery|seattle"] == before
 
 
 def test_apply_needs_a_backup() -> None:
