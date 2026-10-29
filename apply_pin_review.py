@@ -1,0 +1,162 @@
+"""Apply the pin review: places Peter chose Google's record for take Google's pin and address.
+
+The review page shows each place where Google's record (bought from Bright Data) and ours
+disagree: a city pin Google has an address for, a pin with nothing of its name nearby but one
+farther away, a doubtful name. Each choice is "theirs" (use Google's), "ours", "skip", or ""
+(undone). Only "theirs" changes anything here: the place's reels.db rows get Google's spot and
+address, precision 'poi', source 'brightdata:google_maps', and a query naming the snapshot and
+Google's place id. The phone, website and contact lookup made at the old pin are cleared, so
+`ingest contacts` looks again at the new one. "ours" and "skip" leave the row as it is.
+
+Inputs:
+  REVIEW     pin_review.jsonl from the Bright Data run: each row's kind, the app's place id,
+             and Google's record (name, addr, lat, lon, id)
+  INDEX      the app's places index (places.idx): a place's name, city and reels, to find its
+             reels.db rows. By name and city first; else by the mentions in its reels that
+             carry its name (a city spelled two ways is two rows, and both move)
+  DECISIONS  the review page's saved choices, exported as JSON: one file, or a folder of them.
+             Each holds {"<kind>:<place id>": {"v": ..., "at": ...}}, bare or under "data";
+             the latest `at` wins
+
+  python apply_pin_review.py DB REVIEW INDEX DECISIONS                       dry run: reads, writes nothing
+  python apply_pin_review.py DB REVIEW INDEX DECISIONS --apply --backup F.json   saves the rows, then writes
+  python apply_pin_review.py DB --restore F.json                             puts those rows back exactly
+
+DB is a path, required: there is no default, so it never lands on reels.db by accident. A dry
+run opens it read-only.
+"""
+import argparse
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+from ingest import geocode
+
+SOURCE = "brightdata:google_maps"
+
+
+def choices(path: str) -> dict:
+    """{"<kind>:<place id>": verdict}, the latest choice for each place."""
+    p = Path(path)
+    files = sorted(p.rglob("*.json")) if p.is_dir() else [p]
+    latest = {}
+    for f in files:
+        doc = json.loads(f.read_text())
+        body = doc["data"] if isinstance(doc.get("data"), dict) and "version" in doc else doc
+        for key, c in body.items():
+            if isinstance(c, dict) and (key not in latest or (c.get("at") or "") > (latest[key].get("at") or "")):
+                latest[key] = c
+    return {k: c.get("v") or "" for k, c in latest.items()}
+
+
+def accepted(review: str, chosen: dict) -> list:
+    rows = [json.loads(line) for line in open(review)]
+    return [r for r in rows if chosen.get(f"{r['kind']}:{r['id']}") == "theirs"]
+
+
+def keys_for(conn, place: dict) -> list:
+    """The reels.db rows of one app place: by its name and city, else by its reels' mentions."""
+    key = geocode.place_key(place["name"], place.get("city"))
+    if conn.execute("SELECT 1 FROM places WHERE place_key = ?", (key,)).fetchone():
+        return [key]
+    codes = [c["sc"] for c in place.get("clips") or [] if c.get("sc")]
+    if not codes:
+        return []
+    found = conn.execute(
+        f"""SELECT DISTINCT m.restaurant_name, m.city
+              FROM mentions m JOIN extractions e ON e.id = m.extraction_id JOIN posts p ON p.id = e.post_id
+             WHERE p.shortcode IN ({",".join("?" * len(codes))})
+               AND e.id = (SELECT MAX(id) FROM extractions WHERE post_id = e.post_id)""", codes).fetchall()
+    name = geocode.normalize(place["name"])
+    keys = {geocode.place_key(n or "", c) for n, c in found if geocode.normalize(n or "") == name}
+    return sorted(k for k in keys if conn.execute("SELECT 1 FROM places WHERE place_key = ?", (k,)).fetchone())
+
+
+def plan(conn, rows: list, index: dict) -> tuple:
+    """([(review row, place key)], [review rows with no reels.db row])."""
+    out, missing = [], []
+    for r in rows:
+        place = index.get(r["id"])
+        keys = keys_for(conn, place) if place and r["theirs"].get("lat") is not None else []
+        if not keys:
+            missing.append(r)
+        out += [(r, k) for k in keys]
+    return out, missing
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("db", help="path to the SQLite file (no default)")
+    ap.add_argument("review", nargs="?", help="pin_review.jsonl")
+    ap.add_argument("index", nargs="?", help="the app's places index (places.idx)")
+    ap.add_argument("decisions", nargs="?", help="the review page's choices: a JSON file or a folder of them")
+    ap.add_argument("--apply", action="store_true", help="write the changes (needs --backup)")
+    ap.add_argument("--backup", help="JSON file to save the touched rows to before --apply")
+    ap.add_argument("--restore", help="put back the rows saved in this JSON file, and nothing else")
+    a = ap.parse_args()
+
+    if a.restore:
+        saved = json.load(open(a.restore))
+        conn = sqlite3.connect(a.db)
+        with conn:
+            for row in saved["rows"]:
+                cols = list(row)
+                conn.execute(f"UPDATE places SET {', '.join(c + ' = ?' for c in cols)} WHERE place_key = ?",
+                             [row[c] for c in cols] + [row["place_key"]])
+        print(f"restored {len(saved['rows'])} rows from {a.restore}")
+        return
+    if not (a.review and a.index and a.decisions):
+        ap.error("REVIEW, INDEX and DECISIONS are needed unless --restore")
+    if a.apply and not a.backup:
+        ap.error("--apply needs --backup FILE: every row it changes is saved there first")
+
+    chosen = choices(a.decisions)
+    data = json.load(open(a.index))
+    index = {p["id"]: p for p in (data if isinstance(data, list) else data.values())}
+    rows = accepted(a.review, chosen)
+    tally = {}
+    for v in chosen.values():
+        tally[v or "undone"] = tally.get(v or "undone", 0) + 1
+    print(f"choices: {tally or 'none yet'}")
+
+    ro = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
+    ro.row_factory = sqlite3.Row
+    changes, missing = plan(ro, rows, index)
+    print(f"Google's record taken for {len(rows)} places: {len(changes)} reels.db rows to change, "
+          f"{len(missing)} places with no row to change")
+    for r, key in changes:
+        old = ro.execute("SELECT lat, lon, street_address FROM places WHERE place_key = ?", (key,)).fetchone()
+        was = f"{old['lat']:.5f},{old['lon']:.5f}" if old["lat"] is not None else "no pin"
+        print(f"  {r['kind']:<14} {key:<45} {was:<22} -> {r['theirs']['lat']:.5f},{r['theirs']['lon']:.5f}  "
+              f"{r['theirs'].get('addr') or ''}")
+    for r in missing:
+        print(f"  no row        {r['id']}")
+    ro.close()
+    if not a.apply:
+        print("\ndry run: nothing written. Add --apply --backup FILE to write these rows.")
+        return
+
+    conn = sqlite3.connect(a.db)
+    conn.row_factory = sqlite3.Row
+    keys = list(dict.fromkeys(k for _, k in changes))
+    saved = [dict(conn.execute("SELECT * FROM places WHERE place_key = ?", (k,)).fetchone()) for k in keys]
+    with open(a.backup, "w") as f:
+        json.dump({"db": a.db, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "rows": saved}, f, ensure_ascii=False, indent=1)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with conn:
+        for r, key in changes:
+            t = r["theirs"]
+            conn.execute(
+                """UPDATE places SET lat = ?, lon = ?, street_address = ?, precision = 'poi', source = ?,
+                          match_score = NULL, flag = NULL, query = ?, resolved_at = ?,
+                          tel = NULL, web = NULL, contact_name = NULL, contacts_at = NULL
+                    WHERE place_key = ?""",
+                (float(t["lat"]), float(t["lon"]), t.get("addr"), SOURCE,
+                 f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now, key))
+    print(f"\nwrote {len(keys)} rows; the old rows are in {a.backup}. "
+          f"Undo: python apply_pin_review.py {a.db} --restore {a.backup}")
+
+
+if __name__ == "__main__":
+    main()

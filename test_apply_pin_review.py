@@ -1,0 +1,143 @@
+"""apply_pin_review.py: Peter's "use Google's" choices from the review page move the pin
+and address in reels.db; "keep ours", "skip" and an undone choice change nothing.
+Run with: python test_apply_pin_review.py"""
+import contextlib
+import io
+import json
+import os
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+
+import apply_pin_review as apr
+from ingest import db
+
+AT = "2026-10-29T00:00:00Z"
+
+
+def review_row(kind, pid, lat, lon, addr, snap="sd_test"):
+    return {"kind": kind, "id": pid, "snapshot": snap, "name": pid,
+            "theirs": {"name": pid, "addr": addr, "lat": lat, "lon": lon, "id": f"ChIJ{pid}"}}
+
+
+def add_reel(conn, sc, name, city):
+    pid = db.upsert_post(conn, url=f"https://www.instagram.com/reel/{sc}/", shortcode=sc,
+                         reviewer_handle="eater", status="ok", raw_metadata="{}")
+    eid = conn.execute("INSERT INTO extractions (post_id, content_type) VALUES (?, 'restaurant_review')",
+                       (pid,)).lastrowid
+    conn.execute("INSERT INTO mentions (extraction_id, restaurant_name, city, mention_type) VALUES (?, ?, ?, 'dedicated')",
+                 (eid, name, city))
+    conn.commit()
+
+
+def setup(tmp):
+    path = os.environ["REELS_DB"] = os.path.join(tmp, "r.db")
+    conn = db.connect()
+    # a city pin; a wrong street pin (with a phone found there); one kept; one under another city spelling
+    db.save_place(conn, "lille bakery|seattle", "Lille Bakery", "Seattle", {"flag": "LOW_SCORE", "precision": "none"}, AT)
+    db.save_place(conn, "komal|los angeles", "Komal", "Los Angeles",
+                  {"lat": 34.1622, "lon": -118.5516, "street_address": "Komar Dr, Tarzana, California, 91356",
+                   "precision": "street", "source": "arcgis", "query": "Komal, Los Angeles"}, AT)
+    db.save_contacts(conn, "komal|los angeles", {"tel": "+18185550100", "web": "https://example.com"}, AT)
+    db.save_place(conn, "in n out|los angeles", "In-N-Out", "Los Angeles", {"flag": "AMBIGUOUS", "precision": "none"}, AT)
+    db.save_place(conn, "sun tea|montebello", "Sun Tea", "Montebello", {"flag": "NOT_FOUND", "precision": "none"}, AT)
+    add_reel(conn, "SC1", "Sun Tea", "Montebello")
+    conn.close()
+    index = [{"id": "lille-bakery-seattle", "name": "Lille Bakery", "city": "Seattle", "clips": []},
+             {"id": "komal-los-angeles", "name": "Komal", "city": "Los Angeles", "clips": []},
+             {"id": "in-n-out-los-angeles", "name": "In-N-Out", "city": "Los Angeles", "clips": []},
+             {"id": "sun-tea-la", "name": "Sun Tea", "city": "LA", "clips": [{"sc": "SC1"}]}]
+    rows = [review_row("city_pin", "lille-bakery-seattle", 47.6681, -122.3866, "7708 Seaview Ave NW, Seattle, WA 98117, United States"),
+            review_row("far_same_name", "komal-los-angeles", 34.0459, -118.2559, "1000 S Grand Ave, Los Angeles, CA 90015, United States"),
+            review_row("city_pin", "in-n-out-los-angeles", 34.0983, -118.3417, "7009 Sunset Blvd, Hollywood, CA 90028, United States"),
+            review_row("city_pin", "sun-tea-la", 34.0165, -118.1137, "2408 W Beverly Blvd, Montebello, CA 90640, United States")]
+    Path(tmp, "review.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    Path(tmp, "index.json").write_text(json.dumps(index))
+    # two bucket documents as the page saves them; Komal was kept, then changed to Google's
+    dec = Path(tmp, "decisions")
+    dec.mkdir()
+    (dec / "b01.json").write_text(json.dumps({"id": "b01", "version": 3, "data": {
+        "city_pin:lille-bakery-seattle": {"v": "theirs", "at": "2026-10-29T18:00:00Z"},
+        "far_same_name:komal-los-angeles": {"v": "ours", "at": "2026-10-29T18:01:00Z"},
+        "city_pin:in-n-out-los-angeles": {"v": "ours", "at": "2026-10-29T18:02:00Z"}}}))
+    (dec / "b02.json").write_text(json.dumps({
+        "far_same_name:komal-los-angeles": {"v": "theirs", "at": "2026-10-29T18:05:00Z"},
+        "city_pin:sun-tea-la": {"v": "theirs", "at": "2026-10-29T18:06:00Z"},
+        "city_pin:not-in-index": {"v": "", "at": "2026-10-29T18:07:00Z"}}))
+    return path, [str(Path(tmp, f)) for f in ("review.jsonl", "index.json", "decisions")]
+
+
+def run(*argv):
+    old = sys.argv
+    sys.argv = ["apply_pin_review.py", *argv]
+    try:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            apr.main()
+        return out.getvalue()
+    finally:
+        sys.argv = old
+
+
+def rows(path):
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    got = {r["place_key"]: dict(r) for r in conn.execute("SELECT * FROM places")}
+    conn.close()
+    return got
+
+
+def test_choices_take_the_latest() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        _, (_, _, dec) = setup(tmp)
+        got = apr.choices(dec)
+        assert got["far_same_name:komal-los-angeles"] == "theirs", got
+        assert got["city_pin:in-n-out-los-angeles"] == "ours" and got["city_pin:not-in-index"] == "", got
+
+
+def test_dry_run_writes_nothing() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path, args = setup(tmp)
+        before = rows(path)
+        out = run(path, *args)
+        assert "3 reels.db rows to change" in out and "dry run" in out, out
+        assert rows(path) == before
+
+
+def test_apply_moves_only_the_chosen_and_restore_puts_them_back() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path, args = setup(tmp)
+        before = rows(path)
+        backup = os.path.join(tmp, "backup.json")
+        run(path, *args, "--apply", "--backup", backup)
+        after = rows(path)
+        lille, komal, sun = after["lille bakery|seattle"], after["komal|los angeles"], after["sun tea|montebello"]
+        assert (lille["lat"], lille["lon"], lille["precision"], lille["source"]) == (47.6681, -122.3866, "poi", apr.SOURCE), lille
+        assert lille["street_address"].startswith("7708 Seaview Ave NW") and lille["query"] == f"{apr.SOURCE} sd_test ChIJlille-bakery-seattle", lille
+        assert komal["lat"] == 34.0459 and komal["flag"] is None, komal
+        assert komal["tel"] is None and komal["web"] is None and komal["contacts_at"] is None, "the old pin's contacts go"
+        assert sun["lat"] == 34.0165, "found through its reel: the index spells the city LA"
+        assert after["in n out|los angeles"] == before["in n out|los angeles"], "kept ours"
+        assert len(json.load(open(backup))["rows"]) == 3
+        run(path, "--restore", backup)
+        assert rows(path) == before
+
+
+def test_apply_needs_a_backup() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path, args = setup(tmp)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                run(path, *args, "--apply")
+        except SystemExit as e:
+            assert e.code == 2
+        else:
+            raise AssertionError("--apply without --backup ran")
+
+
+if __name__ == "__main__":
+    for name, fn in list(globals().items()):
+        if name.startswith("test_"):
+            fn()
+    print("apply-pin-review checks passed")
