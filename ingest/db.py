@@ -493,10 +493,24 @@ def places_to_geocode(conn: sqlite3.Connection, redo: bool = False) -> list[dict
     return sorted(merged.values(), key=lambda p: -p["n"])
 
 
+# A pin that moves farther than this is somewhere else: the phone and website
+# looked up at the old one belong to whatever stood there.
+MOVED_KM = 0.15
+
+
 def save_place(conn: sqlite3.Connection, key: str, name: str, city: str | None,
                got: dict, at: str) -> None:
     """Upsert one geocoding result. Committed immediately: a killed run should
-    lose at most the place in flight, never the ones already resolved."""
+    lose at most the place in flight, never the ones already resolved.
+
+    Contacts are looked up once, by the pin (places_for_contacts). When the
+    pin moves past MOVED_KM, or is taken away, they are cleared with it, so
+    the next `ingest contacts` asks again at the new one."""
+    from .geocode import km
+
+    old = conn.execute("SELECT lat, lon FROM places WHERE place_key = ?", (key,)).fetchone()
+    moved = bool(old and old[0] is not None and (
+        got.get("lat") is None or km(old[0], old[1], got["lat"], got["lon"]) > MOVED_KM))
     conn.execute(
         """INSERT INTO places
              (place_key, name, display_name, city, street_address, lat, lon,
@@ -514,6 +528,9 @@ def save_place(conn: sqlite3.Connection, key: str, name: str, city: str | None,
          got.get("precision") or "none", got.get("source"), got.get("match_score"),
          got.get("flag"), got.get("query"), at),
     )
+    if moved:
+        conn.execute("UPDATE places SET tel = NULL, web = NULL, contact_name = NULL, contacts_at = NULL "
+                     "WHERE place_key = ?", (key,))
     conn.commit()
 
 
