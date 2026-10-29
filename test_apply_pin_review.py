@@ -161,6 +161,32 @@ def test_a_misspelled_name_is_corrected() -> None:
         assert got["komal|los angeles"]["display_name"] is None, "no spelling, no change"
 
 
+def test_a_typed_address_is_looked_up_and_pinned() -> None:
+    from ingest import geocode
+    answers = {"1000 S Grand Ave, Los Angeles, CA": [{"score": 98.0, "location": {"x": -118.2601, "y": 34.0412},
+               "attributes": {"Addr_type": "PointAddress", "Match_addr": "1000 S Grand Ave, Los Angeles, California, 90015",
+                              "Place_addr": "1000 S Grand Ave, Los Angeles, California, 90015", "City": "Los Angeles"}}],
+               "Nowhere Rd": [{"score": 90.0, "location": {"x": -122.3, "y": 47.6},
+               "attributes": {"Addr_type": "StreetName", "Match_addr": "Nowhere Rd, Seattle", "City": "Seattle"}}]}
+    real, nap = geocode.arcgis, apr.time.sleep
+    geocode.arcgis = lambda q, timeout=25, country=None, max_locations=3, near=None: answers.get(q, [])
+    apr.time.sleep = lambda s: None
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path, args = setup(tmp)
+            Path(args[2], "b05.json").write_text(json.dumps({
+                "far_same_name:komal-los-angeles": {"v": "addr", "addr": "1000 S Grand Ave, Los Angeles, CA", "at": "2026-10-29T20:00:00Z"},
+                "city_pin:lille-bakery-seattle": {"v": "addr", "addr": "Nowhere Rd", "at": "2026-10-29T20:00:00Z"}}))
+            out = run(path, *args, "--apply", "--backup", os.path.join(tmp, "b.json"))
+            komal = rows(path)["komal|los angeles"]
+            assert (komal["lat"], komal["lon"], komal["source"], komal["precision"]) == (34.0412, -118.2601, "review", "rooftop"), komal
+            assert komal["street_address"] == "1000 S Grand Ave, Los Angeles, CA" and komal["tel"] is None, komal
+            assert "not found     lille-bakery-seattle" in out, "a bare street is not a place: listed, skipped"
+            assert rows(path)["lille bakery|seattle"]["lat"] is None
+    finally:
+        geocode.arcgis, apr.time.sleep = real, nap
+
+
 def test_apply_needs_a_backup() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path, args = setup(tmp)

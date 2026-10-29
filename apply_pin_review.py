@@ -8,8 +8,11 @@ anything here: the place's reels.db rows get Google's spot and
 address, precision 'poi', source 'brightdata:google_maps', and a query naming the snapshot and
 Google's place id. The phone, website and contact lookup made at the old pin are cleared, so
 `ingest contacts` looks again at the new one. A "theirs" that carries a `name` (the page's Misspelled: same
-place, our spelling wrong) also sets display_name, the spelling the site shows in place of ours. "ours", "multi"
-and "skip" leave the row as it is.
+place, our spelling wrong) also sets display_name, the spelling the site shows in place of ours. "addr" (the
+page's Correct address: ours and Google's both wrong) carries the address Peter typed: it is looked up with
+ArcGIS, as `ingest geocode` does, and only a building, a street address or a named business there is taken; the
+row gets that spot, the typed address, source 'review'. An address the lookup can't place is listed and skipped.
+"ours", "multi" and "skip" leave the row as it is.
 
 Inputs:
   REVIEW     pin_review.jsonl from the Bright Data run: each row's kind, the app's place id,
@@ -37,6 +40,8 @@ from pathlib import Path
 from ingest import geocode
 
 SOURCE = "brightdata:google_maps"
+REVIEW_SOURCE = "review"
+PLACED_TYPES = ("POI", "PointAddress", "StreetAddress")   # a building or a business, never a bare street
 
 
 def latest(path: str) -> dict:
@@ -61,6 +66,45 @@ def choices(path: str) -> dict:
 def spellings(path: str) -> dict:
     """{"<kind>:<place id>": the spelling Peter typed}, for the places he marked misspelled."""
     return {k: c["name"].strip() for k, c in latest(path).items() if (c.get("name") or "").strip() and c.get("v") == "theirs"}
+
+
+def addresses(path: str) -> dict:
+    """{"<kind>:<place id>": the address Peter typed}, for the places he gave an address."""
+    return {k: c["addr"].strip() for k, c in latest(path).items() if c.get("v") == "addr" and (c.get("addr") or "").strip()}
+
+
+def locate(name: str, addr: str, sleep: float = 1.1):
+    """ArcGIS's answer for a typed address, as geocode.evaluate() shapes it, or None."""
+    for i, query in enumerate((f"{name}, {addr}", addr)):
+        if i:
+            time.sleep(sleep)
+        try:
+            candidates = geocode.arcgis(query)
+        except Exception:
+            return None
+        for cand in candidates:
+            got = geocode.evaluate(cand, name)
+            if got and (cand.get("attributes") or {}).get("Addr_type") in PLACED_TYPES:
+                return got
+    return None
+
+
+def placed(review: str, typed: dict, sleep: float = 1.1) -> tuple:
+    """([review row carrying the typed address's spot], [review rows whose address couldn't be placed])."""
+    out, lost = [], []
+    for r in map(json.loads, open(review)):
+        addr = typed.get(f"{r['kind']}:{r['id']}")
+        if not addr:
+            continue
+        got = locate(r["name"], addr, sleep)
+        time.sleep(sleep)
+        if not got:
+            lost.append(dict(r, typed=addr))
+            continue
+        out.append(dict(r, theirs={"lat": got["lat"], "lon": got["lon"], "addr": addr, "id": None},
+                        source=REVIEW_SOURCE, precision=got["precision"], query=f"review address: {addr}",
+                        score=got.get("match_score")))
+    return out, lost
 
 
 def accepted(review: str, chosen: dict) -> list:
@@ -139,6 +183,8 @@ def main() -> None:
     data = json.load(open(a.index))
     index = {p["id"]: p for p in (data if isinstance(data, list) else data.values())}
     rows = [dict(r, spelling=spelled.get(f"{r['kind']}:{r['id']}")) for r in accepted(a.review, chosen)]
+    fixed, lost = placed(a.review, addresses(a.decisions))
+    rows += fixed
     tally = {}
     for v in chosen.values():
         tally[v or "undone"] = tally.get(v or "undone", 0) + 1
@@ -147,17 +193,20 @@ def main() -> None:
     ro = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
     ro.row_factory = sqlite3.Row
     changes, missing, shared = plan(ro, rows, index)
-    print(f"Google's record taken for {len(rows)} places: {len(set(k for _, k in changes))} reels.db rows to change, "
+    print(f"Google's record taken for {len(rows) - len(fixed)} places, a typed address for {len(fixed)} "
+          f"({len(lost)} typed addresses not found): {len(set(k for _, k in changes))} reels.db rows to change, "
           f"{len(missing)} places with no row to change, {len(shared)} rows shared by places with different spots (left alone)")
     for r, key in changes:
         old = ro.execute("SELECT lat, lon, street_address FROM places WHERE place_key = ?", (key,)).fetchone()
         was = f"{old['lat']:.5f},{old['lon']:.5f}" if old["lat"] is not None else "no pin"
-        print(f"  {r['kind']:<14} {key:<45} {was:<22} -> {r['theirs']['lat']:.5f},{r['theirs']['lon']:.5f}  "
+        print(f"  {'typed address' if r.get('source') == REVIEW_SOURCE else r['kind']:<14} {key:<45} {was:<22} -> {r['theirs']['lat']:.5f},{r['theirs']['lon']:.5f}  "
               f"{r['theirs'].get('addr') or ''}" + (f"  named {r['spelling']!r}" if r.get('spelling') else ''))
     for r in missing:
         print(f"  no row        {r['id']}")
     for key in shared:
         print(f"  shared row    {key}")
+    for r in lost:
+        print(f"  not found     {r['id']}: {r['typed']!r}")
     ro.close()
     if not a.apply:
         print("\ndry run: nothing written. Add --apply --backup FILE to write these rows.")
@@ -174,13 +223,14 @@ def main() -> None:
         for r, key in changes:
             t = r["theirs"]
             conn.execute(
-                """UPDATE places SET lat = ?, lon = ?, street_address = ?, precision = 'poi', source = ?,
-                          match_score = NULL, flag = NULL, query = ?, resolved_at = ?,
+                """UPDATE places SET lat = ?, lon = ?, street_address = ?, precision = ?, source = ?,
+                          match_score = ?, flag = NULL, query = ?, resolved_at = ?,
                           tel = NULL, web = NULL, contact_name = NULL, contacts_at = NULL,
                           display_name = COALESCE(?, display_name)
                     WHERE place_key = ?""",
-                (float(t["lat"]), float(t["lon"]), t.get("addr"), SOURCE,
-                 f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now, r.get("spelling"), key))
+                (float(t["lat"]), float(t["lon"]), t.get("addr"), r.get("precision", "poi"), r.get("source", SOURCE),
+                 r.get("score"), r.get("query") or f"{SOURCE} {r['snapshot']} {t.get('id') or ''}".strip(), now,
+                 r.get("spelling"), key))
     print(f"\nwrote {len(keys)} rows; the old rows are in {a.backup}. "
           f"Undo: python apply_pin_review.py {a.db} --restore {a.backup}")
 
