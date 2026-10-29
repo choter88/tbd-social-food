@@ -125,6 +125,31 @@ def test_apply_moves_only_the_chosen_and_restore_puts_them_back() -> None:
         assert rows(path) == before
 
 
+def test_a_row_two_places_share_is_left_alone() -> None:
+    # a chain's no-city row carries reels from two cities; each city's review took a different branch
+    with tempfile.TemporaryDirectory() as tmp:
+        path, args = setup(tmp)
+        conn = db.connect()
+        db.save_place(conn, "kfc|", "KFC", None, {"flag": "AMBIGUOUS", "precision": "none"}, AT)
+        add_reel(conn, "K1", "KFC", None)
+        add_reel(conn, "K2", "KFC", None)
+        conn.close()
+        index = json.loads(Path(args[1]).read_text()) + [
+            {"id": "kfc-london", "name": "KFC", "city": "London", "clips": [{"sc": "K1"}]},
+            {"id": "kfc-bangkok", "name": "KFC", "city": "Bangkok", "clips": [{"sc": "K2"}]}]
+        Path(args[1]).write_text(json.dumps(index))
+        with open(args[0], "a") as f:
+            f.write(json.dumps(review_row("city_pin", "kfc-london", 51.5, -0.12, "1 Oxford St, London")) + "\n")
+            f.write(json.dumps(review_row("city_pin", "kfc-bangkok", 13.75, 100.5, "1 Sukhumvit Rd, Bangkok")) + "\n")
+        Path(args[2], "b03.json").write_text(json.dumps({
+            "city_pin:kfc-london": {"v": "theirs", "at": "2026-10-29T19:00:00Z"},
+            "city_pin:kfc-bangkok": {"v": "theirs", "at": "2026-10-29T19:00:00Z"}}))
+        before = rows(path)["kfc|"]
+        out = run(path, *args, "--apply", "--backup", os.path.join(tmp, "b.json"))
+        assert "shared row    kfc|" in out, out
+        assert rows(path)["kfc|"] == before, "two branches, one row: neither branch's spot is written"
+
+
 def test_apply_needs_a_backup() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path, args = setup(tmp)

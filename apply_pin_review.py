@@ -74,8 +74,15 @@ def keys_for(conn, place: dict) -> list:
     return sorted(k for k in keys if conn.execute("SELECT 1 FROM places WHERE place_key = ?", (k,)).fetchone())
 
 
+SAME_SPOT_KM = 0.2
+
+
 def plan(conn, rows: list, index: dict) -> tuple:
-    """([(review row, place key)], [review rows with no reels.db row])."""
+    """([(review row, place key)], [review rows with no reels.db row], [shared keys left alone]).
+
+    One reels.db row can stand for several app places: a chain's no-city row ("mcdonald s|") carries reels
+    from many cities. Such a row is changed only when every place that claims it took the same spot
+    (within SAME_SPOT_KM); otherwise each branch would overwrite the last, so it is left alone and listed."""
     out, missing = [], []
     for r in rows:
         place = index.get(r["id"])
@@ -83,7 +90,11 @@ def plan(conn, rows: list, index: dict) -> tuple:
         if not keys:
             missing.append(r)
         out += [(r, k) for k in keys]
-    return out, missing
+    spots = {}
+    for r, k in out:
+        spots.setdefault(k, []).append((float(r["theirs"]["lat"]), float(r["theirs"]["lon"])))
+    shared = {k for k, v in spots.items() if any(geocode.km(*v[0], *x) > SAME_SPOT_KM for x in v)}
+    return [(r, k) for r, k in out if k not in shared], missing, sorted(shared)
 
 
 def main() -> None:
@@ -123,9 +134,9 @@ def main() -> None:
 
     ro = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
     ro.row_factory = sqlite3.Row
-    changes, missing = plan(ro, rows, index)
-    print(f"Google's record taken for {len(rows)} places: {len(changes)} reels.db rows to change, "
-          f"{len(missing)} places with no row to change")
+    changes, missing, shared = plan(ro, rows, index)
+    print(f"Google's record taken for {len(rows)} places: {len(set(k for _, k in changes))} reels.db rows to change, "
+          f"{len(missing)} places with no row to change, {len(shared)} rows shared by places with different spots (left alone)")
     for r, key in changes:
         old = ro.execute("SELECT lat, lon, street_address FROM places WHERE place_key = ?", (key,)).fetchone()
         was = f"{old['lat']:.5f},{old['lon']:.5f}" if old["lat"] is not None else "no pin"
@@ -133,6 +144,8 @@ def main() -> None:
               f"{r['theirs'].get('addr') or ''}")
     for r in missing:
         print(f"  no row        {r['id']}")
+    for key in shared:
+        print(f"  shared row    {key}")
     ro.close()
     if not a.apply:
         print("\ndry run: nothing written. Add --apply --backup FILE to write these rows.")
