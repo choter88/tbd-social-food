@@ -12,6 +12,9 @@ place, our spelling wrong) also sets display_name and name_source 'review', so t
 page's Correct address: ours and Google's both wrong) carries the address Peter typed: it is looked up with
 ArcGIS, as `ingest geocode` does, and only a building, a street address or a named business there is taken; the
 row gets that spot, the typed address, source 'review'. An address the lookup can't place is listed and skipped.
+"name" (the page's Misspelled, since it searches again) carries the corrected spelling: with --respelled (the
+Bright Data lookup under that name, scratch/brightdata-test/respell.py) a match is taken as Google's record for the
+place, spelling and all; without one only the spelling is corrected and the pin stays.
 "ours", "multi" and "skip" leave the row as it is.
 
 Inputs:
@@ -98,7 +101,29 @@ def choices(path: str) -> dict:
 
 def spellings(path: str) -> dict:
     """{"<kind>:<place id>": the spelling Peter typed}, for the places he marked misspelled."""
-    return {k: c["name"].strip() for k, c in latest(path).items() if (c.get("name") or "").strip() and c.get("v") == "theirs"}
+    return {k: c["name"].strip() for k, c in latest(path).items()
+            if (c.get("name") or "").strip() and c.get("v") in ("theirs", "name")}
+
+
+def respelled(path, review: str, chosen: dict, spelled: dict) -> tuple:
+    """Misspelled places: ([review row with the lookup's record, to apply as Google's], [review row whose spelling
+    alone is corrected: no match under the new name, or no lookup yet])."""
+    found = {}
+    if path:
+        for line in open(path):
+            j = json.loads(line)
+            if j.get("matched"):
+                found[j["key"]] = j
+    take, spell_only = [], []
+    for r in map(json.loads, open(review)):
+        k = f"{r['kind']}:{r['id']}"
+        if chosen.get(k) != "name":
+            continue
+        if k in found:
+            take.append(dict(r, theirs=found[k]["theirs"], snapshot=found[k]["snapshot"], spelling=spelled.get(k)))
+        else:
+            spell_only.append(dict(r, spelling=spelled.get(k)))
+    return take, spell_only
 
 
 def addresses(path: str) -> dict:
@@ -195,6 +220,7 @@ def main() -> None:
     ap.add_argument("review", nargs="?", help="pin_review.jsonl")
     ap.add_argument("index", nargs="?", help="the app's places index (places.idx)")
     ap.add_argument("decisions", nargs="?", help="the review page's choices: a JSON file or a folder of them")
+    ap.add_argument("--respelled", help="respell.py's lookup of the misspelled places (JSONL)")
     ap.add_argument("--apply", action="store_true", help="write the changes (needs --backup)")
     ap.add_argument("--backup", help="JSON file to save the touched rows to before --apply")
     ap.add_argument("--restore", help="put back the rows saved in this JSON file, and nothing else")
@@ -221,6 +247,8 @@ def main() -> None:
     rows = [dict(r, spelling=spelled.get(f"{r['kind']}:{r['id']}")) for r in accepted(a.review, chosen)]
     fixed, lost = placed(a.review, addresses(a.decisions))
     rows += fixed
+    retaken, spell_only = respelled(a.respelled, a.review, chosen, spelled)
+    rows += retaken
     tally = {}
     for v in chosen.values():
         tally[v or "undone"] = tally.get(v or "undone", 0) + 1
@@ -243,6 +271,12 @@ def main() -> None:
         print(f"  shared row    {key}")
     for r in lost:
         print(f"  not found     {r['id']}: {r['typed']!r}")
+    spell_keys = []
+    for r in spell_only:
+        place = index.get(r["id"])
+        for key in (keys_for(ro, place) if place else []):
+            spell_keys.append((r, key))
+            print(f"  spelling only {key:<45} named {r['spelling']!r} (nothing found under it)")
     ro.close()
     if not a.apply:
         print("\ndry run: nothing written. Add --apply --backup FILE to write these rows.")
@@ -250,7 +284,7 @@ def main() -> None:
 
     os.environ["REELS_DB"] = a.db
     conn = db.connect()                 # brings an older file up to the schema the write needs (name_source, v17)
-    keys = list(dict.fromkeys(k for _, k in changes))
+    keys = list(dict.fromkeys([k for _, k in changes] + [k for _, k in spell_keys]))
     saved = [dict(conn.execute("SELECT * FROM places WHERE place_key = ?", (k,)).fetchone()) for k in keys]
     with open(a.backup, "w") as f:
         json.dump({"db": a.db, "at": time.strftime("%Y-%m-%dT%H:%M:%S"), "rows": saved}, f, ensure_ascii=False, indent=1)
@@ -270,6 +304,9 @@ def main() -> None:
                  r.get("spelling"), city_for(conn.execute("SELECT city, lat, lon FROM places WHERE place_key = ?", (key,)).fetchone(),
                                             float(t["lat"]), float(t["lon"]), clean_addr(t.get("addr"))),
                  r.get("spelling"), key))
+        for r, key in spell_keys:
+            conn.execute("UPDATE places SET display_name = ?, name_source = 'review' WHERE place_key = ?",
+                         (r["spelling"], key))
     print(f"\nwrote {len(keys)} rows; the old rows are in {a.backup}. "
           f"Undo: python apply_pin_review.py {a.db} --restore {a.backup}")
 

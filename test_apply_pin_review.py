@@ -225,6 +225,29 @@ def test_the_city_follows_googles_address() -> None:
     assert apr.city_for(unpinned, 33.99, -118.47, "23 Windward Ave, Venice, CA 90291, United States") == "Venezia"
 
 
+def test_a_misspelled_place_takes_the_lookup_under_its_new_name() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        path, args = setup(tmp)
+        Path(args[2], "b06.json").write_text(json.dumps({
+            "far_same_name:komal-los-angeles": {"v": "name", "name": "Komal Indian", "at": "2026-10-29T21:00:00Z"},
+            "city_pin:in-n-out-los-angeles": {"v": "name", "name": "In-N-Out Burger", "at": "2026-10-29T21:00:00Z"}}))
+        looked = Path(tmp, "respelled.jsonl")
+        looked.write_text(json.dumps({"key": "far_same_name:komal-los-angeles", "name": "Komal Indian", "snapshot": "sd_re",
+                                      "matched": True, "theirs": {"name": "Komal Indian", "lat": 34.05, "lon": -118.26,
+                                      "addr": "1000 S Grand Ave, Los Angeles, CA 90015, United States", "id": "ChIJk"}}) + "\n"
+                          + json.dumps({"key": "city_pin:in-n-out-los-angeles", "name": "In-N-Out Burger",
+                                        "snapshot": "sd_re", "matched": False}) + "\n")
+        before = rows(path)["in n out|los angeles"]
+        run(path, *args, "--respelled", str(looked), "--apply", "--backup", os.path.join(tmp, "b.json"))
+        got = rows(path)
+        komal = got["komal|los angeles"]
+        assert (komal["lat"], komal["display_name"], komal["name_source"]) == (34.05, "Komal Indian", "review"), komal
+        assert komal["query"] == "brightdata:google_maps sd_re ChIJk", komal
+        inno = got["in n out|los angeles"]
+        assert inno["display_name"] == "In-N-Out Burger" and inno["name_source"] == "review", inno
+        assert (inno["lat"], inno["precision"]) == (before["lat"], before["precision"]), "nothing found: the pin stays"
+
+
 def test_apply_needs_a_backup() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         path, args = setup(tmp)
