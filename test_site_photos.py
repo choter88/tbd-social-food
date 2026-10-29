@@ -72,6 +72,21 @@ def run(tmp: str, env_lines: list, mode: str = "up", manifest: bool = True, scri
     return p, (mark.read_text() if mark.exists() else None)
 
 
+def test_no_venv_says_so() -> None:
+    # the keys are there, but the script's own .venv is not (a fresh worktree, a
+    # broken install): it says that, not that the keys are missing, and still
+    # never fails the publish
+    with tempfile.TemporaryDirectory() as tmp:
+        bare = Path(tmp) / "bare"
+        bare.mkdir()
+        script = bare / "site-photos.sh"
+        script.write_text((HERE / "site-photos.sh").read_text())
+        script.chmod(0o755)
+        p, mark = run(tmp, CFG, script=script)
+        assert p.returncode == 0 and mark is None, (p.stdout, p.stderr, mark)
+        assert ".venv/bin/python" in p.stdout and "no SUPABASE_URL" not in p.stdout, p.stdout
+
+
 def test_no_key_skips() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         p, mark = run(tmp, ["SUPABASE_URL=https://x.supabase.co"])
