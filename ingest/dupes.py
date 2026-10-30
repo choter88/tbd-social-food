@@ -27,6 +27,7 @@ import json
 import math
 import os
 import re
+import sys
 import unicodedata
 from pathlib import Path
 
@@ -55,10 +56,18 @@ def model_id() -> str:
 
 
 def load_canon(site: Path):
-    """The site's own canon module, so the keys here are the keys there."""
+    """The site's own canon module, so the keys here are the keys there.
+    Loaded with the site's src first on the path, as the site's scripts run:
+    canon.py imports its neighbours (musts, since 2026-10-14), and without
+    this every nightly's place-dupes stopped at that import."""
+    src = str(site / "src")
     spec = importlib.util.spec_from_file_location("site_canon", site / "src" / "canon.py")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.path.insert(0, src)
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.path.remove(src)
     return mod
 
 
