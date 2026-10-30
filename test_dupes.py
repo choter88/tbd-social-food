@@ -3,6 +3,7 @@ and how Claude's answers land in the site's place_merges.tsv.
 Run with: python test_dupes.py"""
 
 import json
+import sys
 import tempfile
 import types
 from pathlib import Path
@@ -84,6 +85,20 @@ def test_judge_parses_and_drops_strays():
     msg = sent["messages"][0]["content"]
     assert "[0] city: buena park" in msg and "approximate" in msg and "dishes: soup" in msg, msg
 
+
+
+def test_load_canon_imports_its_neighbours():
+    # The site's canon.py imports a module beside it (musts): the load finds it
+    # there, and leaves the path as it was.
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "src"
+        src.mkdir()
+        (src / "dupes_neighbour.py").write_text("def key(n):\n    return n.casefold()\n")
+        (src / "canon.py").write_text("from dupes_neighbour import key\n\ndef canon(n):\n    return key(n)\n")
+        before = list(sys.path)
+        mod = dupes.load_canon(Path(d))
+        assert mod.canon("Jumunjin") == "jumunjin"
+        assert sys.path == before
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
