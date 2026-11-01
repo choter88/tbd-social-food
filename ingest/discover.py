@@ -124,6 +124,18 @@ CITIES = {
     "burlington-vt": "Burlington, Vermont",
     "charleston-wv": "Charleston, West Virginia",
     "cheyenne": "Cheyenne, Wyoming",
+    # The whole state, where its city found under 8 candidates (2026-11-01):
+    # Sioux Falls found none, Fargo two
+    "alaska": "Alaska",
+    "iowa": "Iowa",
+    "mississippi": "Mississippi",
+    "montana": "Montana",
+    "new-hampshire": "New Hampshire",
+    "north-dakota": "North Dakota",
+    "south-dakota": "South Dakota",
+    "vermont": "Vermont",
+    "west-virginia": "West Virginia",
+    "wyoming": "Wyoming",
     # International, first round (2026-10-01)
     "tokyo": "Tokyo, Japan",
     "seoul": "Seoul, South Korea",
@@ -246,6 +258,10 @@ SUBREDDITS = {
     "jersey-city": "jerseycity", "albuquerque": "Albuquerque", "fargo": "fargo",
     "sioux-falls": "SiouxFalls", "charleston-sc": "Charleston",
     "burlington-vt": "burlington", "charleston-wv": "WestVirginia", "cheyenne": "wyoming",
+    "alaska": "alaska", "iowa": "Iowa", "mississippi": "mississippi", "montana": "Montana",
+    "new-hampshire": "newhampshire", "north-dakota": "northdakota",
+    "south-dakota": "SouthDakota", "vermont": "vermont", "west-virginia": "WestVirginia",
+    "wyoming": "wyoming",
     "tokyo": "Tokyo", "seoul": "seoul", "bangkok": "Bangkok", "taipei": "taipei",
     "mexico-city": "MexicoCity", "paris": "paris", "rome": "rome",
     "barcelona": "Barcelona", "istanbul": "istanbul", "london": "london",
@@ -317,6 +333,8 @@ def ig_handles(hrefs: list[str]) -> list[str]:
     """Handles from instagram.com links, in page order, deduped."""
     out = []
     for h in hrefs:
+        if not isinstance(h, str):
+            continue
         m = IG_LINK_RE.search(h)
         if m and m.group(1).lower() not in IG_RESERVED and m.group(1).lower() not in out:
             out.append(m.group(1).lower())
@@ -337,8 +355,10 @@ def read_pages(urls: list[str], page) -> str:
             page.mouse.wheel(0, 2500)
             page.wait_for_timeout(pace.jitter(0.6, 1.2) * 1000)
         try:
+            # an SVG <a>'s href is an SVGAnimatedString, not a string: its
+            # baseVal is the URL (a hobokengirl.com page had one, 2026-11-01)
             hrefs = page.eval_on_selector_all('a[href*="instagram.com/"]',
-                                              "els => els.map(e => e.href)")
+                                              "els => els.map(e => e.href.baseVal ?? e.href)")
             text = page.inner_text("body")
         except Exception as e:
             print(f"  skip {u[:60]}: {str(e)[:60]}", file=sys.stderr)
