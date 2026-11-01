@@ -14,7 +14,7 @@ INTERNATIONAL = ["tokyo", "seoul", "bangkok", "taipei", "mexico-city", "paris",
 
 
 def test_cities() -> None:
-    assert len(CITIES) == 77
+    assert len(CITIES) == 87
     assert CITIES["denver"] == "Denver, Colorado" and CITIES["atlanta"] == "Atlanta, Georgia"
     # every metro needs its subreddit too: Denver was added without one and
     # its discovery died with KeyError halfway through (2026-09-27)
@@ -80,6 +80,9 @@ def test_ig_handles() -> None:
              "https://www.instagram.com/p/Cabc123/", "https://www.instagram.com/explore/tags/x/",
              "https://www.instagram.com/reel/xyz/", "https://www.instagram.com/512bites"]
     assert ig_handles(hrefs) == ["eats.atx", "512bites"]
+    # what an SVG link's href came back as before read_pages took its baseVal
+    assert ig_handles([{"baseVal": "https://www.instagram.com/x/", "animVal": "…"},
+                       "https://www.instagram.com/jcfoodie/"]) == ["jcfoodie"]
 
 
 def test_passes() -> None:
