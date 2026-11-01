@@ -14,7 +14,7 @@ INTERNATIONAL = ["tokyo", "seoul", "bangkok", "taipei", "mexico-city", "paris",
 
 
 def test_cities() -> None:
-    assert len(CITIES) == 28
+    assert len(CITIES) == 77
     assert CITIES["denver"] == "Denver, Colorado" and CITIES["atlanta"] == "Atlanta, Georgia"
     # every metro needs its subreddit too: Denver was added without one and
     # its discovery died with KeyError halfway through (2026-09-27)
@@ -26,6 +26,26 @@ def test_cities() -> None:
         assert False, "unknown slug accepted"
     except SystemExit as e:
         assert "austin" in str(e)
+
+
+US_STATES = """Alabama Alaska Arizona Arkansas California Colorado Connecticut Delaware
+Florida Georgia Hawaii Idaho Illinois Indiana Iowa Kansas Kentucky Louisiana Maine
+Maryland Massachusetts Michigan Minnesota Mississippi Missouri Montana Nebraska Nevada
+New_Hampshire New_Jersey New_Mexico New_York North_Carolina North_Dakota Ohio Oklahoma
+Oregon Pennsylvania Rhode_Island South_Carolina South_Dakota Tennessee Texas Utah
+Vermont Virginia Washington West_Virginia Wisconsin Wyoming DC""".split()
+US_STATES = [s.replace("_", " ") for s in US_STATES]
+
+
+def test_every_state_has_a_metro() -> None:
+    # the owner's ask (2026-10-31): at least one city in every state
+    named = {v.split(", ")[-1] for v in CITIES.values()}
+    # the first metros were written without their state; LA and San Diego
+    # are hand-picked, so California has San Francisco's entry for them
+    named |= {"Washington", "Florida", "Louisiana", "New York", "Massachusetts",
+              "Illinois", "Minnesota", "Tennessee", "Pennsylvania"}
+    missing = [s for s in US_STATES if s not in named]
+    assert len(US_STATES) == 51 and not missing, missing
 
 
 def test_international_search_languages() -> None:
@@ -133,6 +153,7 @@ if __name__ == "__main__":
     test_prefilter_keeps_the_rows_handle()
     test_parse_splits_a_truncated_answer()
     test_cities()
+    test_every_state_has_a_metro()
     test_clean_finding()
     test_ig_handles()
     test_passes()
