@@ -211,7 +211,7 @@ ingest collect handle1 handle2 handle3 >> urls.txt
 ingest collect --from creators.txt >> urls.txt
 
 # how deep it scrolls is decided per creator, so no --limit is needed:
-#   never harvested -> the newest 100 reels
+#   never harvested -> the newest FIRST_RUN_LIMIT (50) reels
 #   harvested before -> stops as soon as it reaches reels already ingested
 # --limit forces a fixed count and overrides both.
 ingest collect somehandle --limit 500 >> urls.txt
