@@ -438,8 +438,9 @@ open review-austin.html       # tick keepers; the page composes the next command
 ingest keep austin h1 h2 ...  # -> creators.txt (# austin section), media/avatars/<h>.jpg
 ```
 
-Metros: `portland seattle austin miami new-orleans nyc boston chicago phoenix
-minneapolis nashville philadelphia dc denver atlanta`.
+Metros: `CITIES` in `ingest/discover.py` (`ingest discover --help` lists the
+slugs) -- the 50 biggest US metros, at least one city in every state and DC,
+and ten international cities.
 
 Unattended, for several metros at once: run `ingest discover <metro>` for
 each (no Instagram; ~11 minutes a metro), then start the sittings:
