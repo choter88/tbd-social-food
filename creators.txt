@@ -723,3 +723,6 @@ sarahbakerhansen
 omahacoffeeneats
 theomahafoodie
 thisgirlishungry
+# jersey-city
+jc_eats
+mangianyc
