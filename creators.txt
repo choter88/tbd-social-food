@@ -698,3 +698,6 @@ fiveftfoodie
 oishii.hawaii
 onlyfoods808
 foodzillahi
+# boise
+burgerboi_boise
+boisesbestbites
