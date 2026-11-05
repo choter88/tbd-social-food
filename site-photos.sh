@@ -43,6 +43,12 @@ CHECK_LIMIT="${PHOTOS_SELFTEST_TIMEOUT:-60}"
 # perl's alarm survives the exec and ends the program with SIGALRM (status 142);
 # the failed-exec guard keeps a missing python3 from passing as a success.
 ALARM='alarm shift; exec @ARGV or do { print STDERR "$ARGV[0]: $!\n"; exit 127 }'
+# The keys are read with the venv's dotenv; without the venv every read comes back
+# empty, which would look like missing keys.
+if [ ! -x .venv/bin/python ]; then
+  echo "site: photos ($MODE): no .venv/bin/python in $(pwd) to read $ENV_FILE with -- skipped"
+  return 0
+fi
 val() { .venv/bin/python -c "import sys; from dotenv import dotenv_values as d; print(d(sys.argv[1]).get(sys.argv[2]) or '')" "$ENV_FILE" "$1"; }
 SB=$(val SUPABASE_URL); SK=$(val SUPABASE_SERVICE_KEY)
 if [ -z "$SB" ] || [ -z "$SK" ]; then
